@@ -84,8 +84,9 @@
     "typechain": "cross-env TS_NODE_TRANSPILE_ONLY=true hardhat typechain",
     "chain": "hardhat node --network hardhat --no-deploy",
     "deploy:localhost": "hardhat deploy --network localhost",
-    "deploy:sepolia": "hardhat deploy --network sepolia",
-    "verify:sepolia": "hardhat verify --network sepolia"
+    "deploy:sepolia": "hardhat deploy --network sepolia && node scripts/sync-frontend.mjs",
+    "verify:sepolia": "hardhat verify --network sepolia",
+    "sync": "node scripts/sync-frontend.mjs"
   },
   "overrides": {
     "ws@>=7.0.0 <7.5.10": ">=7.5.10",
