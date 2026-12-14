@@ -163,6 +163,49 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
     };
   }, [m, step, seenNow, rival, planning, target, targets, showFog, possible, lastSeen]);
 
+  // Keyboard: arrows / WASD step the planned target one cell (Q E Z C for diagonals), 1–4 pick the
+  // action, Enter seals, Space stays put. Steps can't leave the reachable cells.
+  const keys = useRef({ planning, target, targets, action, myPos: m.myPos, decoys: m.decoys, onSeal });
+  keys.current = { planning, target, targets, action, myPos: m.myPos, decoys: m.decoys, onSeal };
+  useEffect(() => {
+    const DIRS: Record<string, [number, number]> = {
+      arrowup: [0, -1], w: [0, -1], arrowdown: [0, 1], s: [0, 1], arrowleft: [-1, 0], a: [-1, 0], arrowright: [1, 0], d: [1, 0],
+      q: [-1, -1], e: [1, -1], z: [-1, 1], c: [1, 1],
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      const el = ev.target as HTMLElement | null;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey || (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      const k = keys.current;
+      if (!k.planning) return;
+      const key = ev.key.toLowerCase();
+      const dir = DIRS[key];
+      if (dir) {
+        ev.preventDefault();
+        const from = k.target ?? k.myPos;
+        // Step one cell; if that cell is a thicket, hop to the next reachable cell in the same direction.
+        for (let n = 1; n <= 2; n++) {
+          const p = { x: from.x + dir[0] * n, y: from.y + dir[1] * n };
+          if (same(p, k.myPos)) return setTarget(null);
+          if (k.targets.some((t) => same(t, p))) return setTarget(p);
+        }
+        return;
+      }
+      const idx = ["1", "2", "3", "4"].indexOf(key);
+      if (idx >= 0 && ACTIONS[idx] && !(ACTIONS[idx].id === Act.Decoy && k.decoys === 0)) return setAction(ACTIONS[idx].id);
+      if (key === "enter" && k.target) {
+        ev.preventDefault();
+        return k.onSeal(k.target, k.action);
+      }
+      if (key === " ") {
+        ev.preventDefault();
+        return k.onSeal(k.myPos, k.action);
+      }
+      if (key === "escape") setTarget(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const secondsLeft = m.deadline ? Math.floor(m.deadline - now / 1000) : null;
   const hoverInfo = hover ?? target;
 
@@ -318,10 +361,12 @@ function StageCard(p: {
       <p className="muted small">
         {p.target ? (
           <>
-            Moving to <b>{cellName(p.target)}</b>. Click the cell again to cancel.
+            Moving to <b>{cellName(p.target)}</b>. <kbd>Enter</kbd> seals, <kbd>Esc</kbd> cancels.
           </>
         ) : (
-          <>Click a glowing cell on the map (up to {p.carrying ? CARRY_SPEED : SPEED} away{p.carrying ? ": the treasure slows you down" : ""}).</>
+          <>
+            Click a glowing cell, or steer with <kbd>WASD</kbd>/<kbd>arrows</kbd> (up to {p.carrying ? CARRY_SPEED : SPEED} away{p.carrying ? ": the treasure slows you down" : ""}).
+          </>
         )}
       </p>
       <div className="actions">
@@ -332,6 +377,7 @@ function StageCard(p: {
               <span className="ai">{a.icon}</span>
               <b>{a.name}</b>
               <small>{a.id === Act.Decoy ? `${p.decoys} left` : a.blurb.split(".")[0]}</small>
+              <kbd className="hotkey">{ACTIONS.indexOf(a) + 1}</kbd>
             </button>
           );
         })}

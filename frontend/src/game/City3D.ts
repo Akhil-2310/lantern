@@ -106,7 +106,7 @@ function box(wd: number, h: number, d: number, m: THREE.Material, shadow = true)
 
 // ------------------------------------------------------------------ instanced trees, bushes, rocks
 
-type TreeKind = "pine" | "oak" | "birch" | "autumn";
+type TreeKind = "pine" | "oak" | "birch" | "autumn" | "blossom" | "giant";
 
 /** Collects trees, bushes and rocks, then draws each part as one instanced mesh. */
 class Batch {
@@ -128,11 +128,26 @@ class Batch {
     if (kind === "pine") {
       const trunk = Batch.g("pineTrunk", () => new THREE.CylinderGeometry(0.22, 0.32, 1.6, 6).translate(0, 0.8, 0));
       this.add("pineTrunk", trunk, mat(0xffffff), at, S, rot, 0x7a4a24);
-      const greens = [0x2f7d4f, 0x2a6f45, 0x358a57];
-      const col = greens[Math.floor(r() * 3)];
-      for (let k = 0; k < 3; k++) {
-        const g = Batch.g(`pine${k}`, () => new THREE.ConeGeometry(1.7 - k * 0.4, 2.1, 7).translate(0, 2.2 + k * 1.15, 0));
+      const greens = [0x24603c, 0x2a6f45, 0x1f5535, 0x2f7d4f];
+      const col = greens[Math.floor(r() * greens.length)];
+      for (let k = 0; k < 4; k++) {
+        const g = Batch.g(`pine${k}`, () => new THREE.ConeGeometry(1.9 - k * 0.42, 2.1, 8).translate(0, 2 + k * 1.05, 0));
         this.add(`pine${k}`, g, flat, at, S, rot + k, col);
+      }
+      return;
+    }
+    if (kind === "giant") {
+      // An old forest giant: thick flared trunk, roots, a wide layered canopy.
+      const trunk = Batch.g("giantTrunk", () => new THREE.CylinderGeometry(0.45, 0.85, 5, 7).translate(0, 2.5, 0));
+      this.add("giantTrunk", trunk, mat(0xffffff), at, S, rot, 0x6b4a2e);
+      const root = Batch.g("root", () => new THREE.BoxGeometry(0.35, 0.35, 1.6).translate(0, 0.12, 0.8));
+      for (let k = 0; k < 4; k++) this.add("root", root, mat(0xffffff), at, S, rot + (k * Math.PI) / 2 + 0.4, 0x5e4026);
+      const lobe = Batch.g("giantLobe", () => new THREE.IcosahedronGeometry(1.9, 1).translate(0, 0, 0));
+      const greens = [0x2e7a3e, 0x3b8c45, 0x276b36];
+      for (let k = 0; k < 5; k++) {
+        const a = rot + k * 1.26;
+        const off = k === 0 ? new THREE.Vector3(0, 6.4, 0) : new THREE.Vector3(Math.cos(a) * 1.7, 5.4 + r() * 0.8, Math.sin(a) * 1.7);
+        this.add("giantLobe", lobe, flat, at.clone().add(off.multiplyScalar(size)), S.clone().multiplyScalar(0.85 + r() * 0.35), a, greens[Math.floor(r() * 3)]);
       }
       return;
     }
@@ -141,8 +156,33 @@ class Batch {
     this.add("trunk", trunk, mat(0xffffff), at, S, rot, trunkCol);
     const palette =
       kind === "birch" ? [0x9ad36a, 0xb4de7c, 0x8cc95f] : kind === "autumn" ? [0xe8833a, 0xd9562b, 0xf2b33d, 0xc94f2a] : [0x4caf50, 0x5cb85c, 0x3f9b4f, 0x6cc070];
-    const crown = Batch.g("crown", () => new THREE.IcosahedronGeometry(1.45, 0).translate(0, 2.8, 0));
-    this.add("crown", crown, flat, at, S.clone().multiply(new THREE.Vector3(1, kind === "birch" ? 1.25 : 1, 1)), rot, palette[Math.floor(r() * palette.length)]);
+    const pal = kind === "blossom" ? [0xf08fb8, 0xe96fa4, 0xf7b3cf, 0xd95d96] : palette;
+    // A fuller crown: a main lobe and two smaller ones, so trees read as leafy, not as single blobs.
+    const crown = Batch.g("crown", () => new THREE.IcosahedronGeometry(1.45, 1).translate(0, 2.8, 0));
+    const tall = kind === "birch" ? 1.25 : 1;
+    const base = pal[Math.floor(r() * pal.length)];
+    this.add("crown", crown, flat, at, S.clone().multiply(new THREE.Vector3(1, tall, 1)), rot, base);
+    for (let k = 0; k < 2; k++) {
+      const a = rot + k * 2.4 + r();
+      const off = new THREE.Vector3(Math.cos(a) * 0.9, 0.3 + r() * 0.5, Math.sin(a) * 0.9).multiplyScalar(size);
+      this.add("crown", crown, flat, at.clone().add(off), S.clone().multiplyScalar(0.62 + r() * 0.15), a, pal[Math.floor(r() * pal.length)]);
+    }
+  }
+
+  /** Low ferns and grass for the forest floor (no shadows: there are thousands). */
+  fern(at: THREE.Vector3, size: number, r: () => number) {
+    const g = Batch.g("fern", () => new THREE.ConeGeometry(0.55, 1.1, 5, 1, true).translate(0, 0.55, 0));
+    this.add("fern", g, mat(0xffffff, { flatShading: true, side: THREE.DoubleSide }), at, new THREE.Vector3(size * 1.4, size, size * 1.4), r() * 6, pick([0x3d8c3a, 0x4d9c3f, 0x2f7a35, 0x5aa646]), false);
+  }
+
+  grass(at: THREE.Vector3, size: number, r: () => number, color?: number) {
+    const g = Batch.g("grass", () => new THREE.ConeGeometry(0.12, 0.9, 3).translate(0, 0.45, 0));
+    const m = mat(0xffffff, { flatShading: true });
+    const col = color ?? pick([0x7fbf5a, 0x8cc865, 0x6eae4c, 0x9ccf6c, 0xb5c76a]);
+    for (let k = 0; k < 3; k++) {
+      const a = r() * 6;
+      this.add("grass", g, m, at.clone().add(new THREE.Vector3(Math.cos(a) * 0.18, 0, Math.sin(a) * 0.18)), new THREE.Vector3(size, size * (0.7 + r() * 0.6), size), a, col, false);
+    }
   }
 
   bush(at: THREE.Vector3, size: number) {
@@ -346,6 +386,7 @@ export class City3D {
 
   private view: View3D = { mode: "attract", units: [] };
   private dusk = 0;
+  private crystalMats: THREE.MeshStandardMaterial[] = [];
   private duskTarget = 0;
   private windowMats: THREE.MeshStandardMaterial[] = [];
   private lampMats: THREE.MeshStandardMaterial[] = [];
@@ -410,7 +451,7 @@ export class City3D {
     this.controls.rotateSpeed = 0.55;
 
     this.scene.background = new THREE.Color(0xcdeaff);
-    this.scene.fog = new THREE.Fog(0xcdeaff, 170, 420);
+    this.scene.fog = new THREE.Fog(0xd8ecdf, 150, 380);
 
     this.hemi = new THREE.HemisphereLight(0xeaf6ff, 0x8fb47a, 1.1);
     this.scene.add(this.hemi);
@@ -702,20 +743,45 @@ export class City3D {
         }
       }
 
-    // The forest around the grid (south and east), denser near the edge.
+    // The forest around the grid (south and east): a dense wall of trees that thins into the haze.
+    // Clearings around both camps and a strip along the map edge keep camps and labels visible.
+    const camps = [new THREE.Vector3(-HALF - 3, 0, HALF + 3), new THREE.Vector3(HALF + 3, 0, -HALF - 3)];
+    const open = (x: number, z: number, rad: number) => camps.some((c) => Math.hypot(c.x - x, c.z - z) < rad);
+    for (let i = 0; i < 720; i++) {
+      const side = r() < 0.5;
+      const depth = Math.pow(r(), 0.85) * 95;
+      const x = side ? lerp(-HALF - 6, HALF + 95, r()) : HALF + 9 + depth;
+      const z = side ? HALF + 9 + depth : lerp(-HALF - 6, HALF + 95, r());
+      if (open(x, z, 16)) continue;
+      const k = r();
+      const kind: TreeKind = depth > 8 && k < 0.1 ? "giant" : k < 0.5 ? "pine" : k < 0.72 ? "oak" : k < 0.86 ? "birch" : k < 0.94 ? "blossom" : "autumn";
+      trees.tree(kind, new THREE.Vector3(x, 0, z), kind === "giant" ? 1 + r() * 0.4 : 0.9 + r() * 1.2, r);
+    }
+    for (let i = 0; i < 160; i++) {
+      const side = r() < 0.5;
+      const at = new THREE.Vector3(side ? rand(-HALF, HALF + 60) : HALF + rand(6, 45), 0, side ? HALF + rand(6, 45) : rand(-HALF, HALF + 60));
+      if (!open(at.x, at.z, 11)) trees.bush(at, rand(0.8, 1.7));
+    }
     for (let i = 0; i < 260; i++) {
       const side = r() < 0.5;
-      const depth = Math.pow(r(), 0.7) * 70;
-      const x = side ? lerp(-HALF - 6, HALF + 70, r()) : HALF + 5 + depth;
-      const z = side ? HALF + 5 + depth : lerp(-HALF - 6, HALF + 70, r());
-      const kind = r() < 0.55 ? "pine" : r() < 0.6 ? "oak" : "birch";
-      trees.tree(kind, new THREE.Vector3(x, 0, z), 0.9 + r() * 1.1, r);
+      const at = new THREE.Vector3(side ? rand(-HALF, HALF + 40) : HALF + rand(6, 30), 0, side ? HALF + rand(6, 30) : rand(-HALF, HALF + 40));
+      if (!open(at.x, at.z, 9)) trees.fern(at, 0.7 + r() * 0.7, r);
     }
-    for (let i = 0; i < 60; i++) {
+    // Long grass: along the trails' edges, on the meadow and the far lake shores.
+    for (let i = 0; i < 700; i++) {
+      const line = cx(pick([0, 2, 4, 6]));
+      const along = rand(-HALF, HALF);
+      const off = (r() < 0.5 ? -1 : 1) * (R / 2 - 0.15 - r() * 0.5);
+      const horiz = r() < 0.5;
+      trees.grass(new THREE.Vector3(horiz ? along : line + off, 0, horiz ? line + off : along), 0.5 + r() * 0.5, r);
+    }
+    for (let i = 0; i < 900; i++) {
       const side = r() < 0.5;
-      trees.bush(new THREE.Vector3(side ? rand(-HALF, HALF + 40) : HALF + rand(3, 30), 0, side ? HALF + rand(3, 30) : rand(-HALF, HALF + 40)), rand(0.8, 1.6));
+      trees.grass(new THREE.Vector3(side ? rand(-HALF - 2, HALF + 60) : HALF + rand(1, 40), 0, side ? HALF + rand(1, 40) : rand(-HALF - 2, HALF + 60)), 0.7 + r() * 0.8, r);
     }
+    this.buildDock();
     trees.build(s);
+
 
     // Wildlife: deer along the trails, rabbits around the thickets.
     for (let i = 0; i < 9; i++) {
@@ -763,8 +829,8 @@ export class City3D {
     }
     // Fireflies, out at dusk.
     const ffGeo = new THREE.BufferGeometry();
-    const ffPos = new Float32Array(180 * 3);
-    for (let i = 0; i < 180; i++) {
+    const ffPos = new Float32Array(260 * 3);
+    for (let i = 0; i < 260; i++) {
       ffPos[i * 3] = rand(-HALF - 10, HALF + 30);
       ffPos[i * 3 + 1] = rand(0.8, 5);
       ffPos[i * 3 + 2] = rand(-HALF - 10, HALF + 30);
@@ -787,17 +853,35 @@ export class City3D {
     mound.position.set(c0.x, 0.25, c0.z);
     this.scene.add(mound);
     const kinds: TreeKind[][] = [
-      ["birch", "birch", "oak"], // Lakeside
-      ["pine", "pine", "pine"], // Pinewood
-      ["oak", "oak", "pine"], // Mossy Hollow
-      ["autumn", "autumn", "pine"], // Ridge
+      ["birch", "blossom", "oak", "birch"], // Lakeside
+      ["pine", "pine", "pine", "oak"], // Pinewood
+      ["oak", "oak", "pine", "birch"], // Mossy Hollow
+      ["autumn", "autumn", "pine", "autumn"], // Ridge
     ];
-    const count = 7 + Math.floor(r() * 4);
+    // One old giant in the middle of most thickets, then a ring of younger trees around it.
+    const giant = d !== 3 && r() < 0.75;
+    if (giant) trees.tree("giant", new THREE.Vector3(c0.x + (r() - 0.5) * 2, 0.5, c0.z + (r() - 0.5) * 2), 0.95 + r() * 0.2, r);
+    const count = (giant ? 9 : 13) + Math.floor(r() * 4);
     for (let i = 0; i < count; i++) {
-      const p = new THREE.Vector3(c0.x + (r() - 0.5) * (B - 3.5), 0.5, c0.z + (r() - 0.5) * (B - 3.5));
-      trees.tree(kinds[d][Math.floor(r() * 3)], p, 1.1 + r() * 0.9, r);
+      const a = r() * Math.PI * 2;
+      const rad = giant ? 3.2 + r() * 2.2 : r() * 5;
+      const p = new THREE.Vector3(c0.x + Math.cos(a) * rad, 0.5, c0.z + Math.sin(a) * rad);
+      p.x = THREE.MathUtils.clamp(p.x, c0.x - B / 2 + 1.6, c0.x + B / 2 - 1.6);
+      p.z = THREE.MathUtils.clamp(p.z, c0.z - B / 2 + 1.6, c0.z + B / 2 - 1.6);
+      trees.tree(kinds[d][Math.floor(r() * 4)], p, 0.8 + r() * 0.8, r);
     }
-    for (let i = 0; i < 6; i++) trees.bush(new THREE.Vector3(c0.x + (r() - 0.5) * (B - 1.5), 0.5, c0.z + (r() - 0.5) * (B - 1.5)), 0.7 + r() * 0.6);
+    for (let i = 0; i < 12; i++) trees.bush(new THREE.Vector3(c0.x + (r() - 0.5) * (B - 1.2), 0.5, c0.z + (r() - 0.5) * (B - 1.2)), 0.6 + r() * 0.6);
+    // Undergrowth: ferns and long grass up to the thicket's edge.
+    for (let i = 0; i < 26; i++) trees.fern(new THREE.Vector3(c0.x + (r() - 0.5) * (B - 0.8), 0.5, c0.z + (r() - 0.5) * (B - 0.8)), 0.6 + r() * 0.6, r);
+    for (let i = 0; i < 30; i++) {
+      const edge = r() * 4;
+      const t = (r() - 0.5) * (B - 0.6);
+      const e = B / 2 - 0.3 - r() * 0.6;
+      const x = edge < 1 ? t : edge < 2 ? -e : edge < 3 ? t : e;
+      const z = edge < 1 ? -e : edge < 2 ? t : edge < 3 ? e : t;
+      trees.grass(new THREE.Vector3(c0.x + x, 0.5, c0.z + z), 0.7 + r() * 0.6, r);
+    }
+    if (d === 2 || d === 0) this.crystals(c0, r, d === 2 ? 3 : 1);
     const rocks = d === 3 ? 5 : 2;
     for (let i = 0; i < rocks; i++) trees.rock(new THREE.Vector3(c0.x + (r() - 0.5) * (B - 2), 0.5, c0.z + (r() - 0.5) * (B - 2)), 0.6 + r() * 1.2);
     if (d === 2)
@@ -816,6 +900,70 @@ export class City3D {
       sign.position.set(c0.x + B / 2 - 2, 2.4, c0.z + B / 2 - 0.4);
       this.scene.add(sign);
     }
+  }
+
+  /** Glowing blue crystals in the undergrowth (Mossy Hollow, Lakeside). */
+  private crystals(c0: THREE.Vector3, r: () => number, n: number) {
+    const m = mat(0x7fd8ff, { emissive: 0x2aa8ff, emissiveIntensity: 1.6, roughness: 0.3, flatShading: true, transparent: true, opacity: 0.92 });
+    this.crystalMats.push(m);
+    for (let i = 0; i < n; i++) {
+      const at = new THREE.Vector3(c0.x + (r() - 0.5) * (B - 3), 0.5, c0.z + (r() - 0.5) * (B - 3));
+      for (let k = 0; k < 3; k++) {
+        const h = 0.9 + r() * 1.2;
+        const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.35, 0), m);
+        c.scale.set(1, h * 1.6, 1);
+        c.position.set(at.x + (r() - 0.5) * 0.9, 0.5 + h * 0.4, at.z + (r() - 0.5) * 0.9);
+        c.rotation.set((r() - 0.5) * 0.6, r() * 3, (r() - 0.5) * 0.6);
+        this.scene.add(c);
+      }
+    }
+  }
+
+  /** A wooden boardwalk down to the lake, with a little jetty and a railing. */
+  private buildDock() {
+    const plank = mat(0xa8774a, { roughness: 0.95 });
+    const dark = mat(0x6e4a2b);
+    const z0 = cx(2);
+    // Jetty out into the west lake.
+    const deck = new THREE.Group();
+    for (let i = 0; i < 14; i++) {
+      const p = box(1.1, 0.22, 4.2, plank);
+      p.position.set(-HALF - 2 - i * 1.15, 0.25, z0);
+      p.rotation.y = (Math.random() - 0.5) * 0.04;
+      deck.add(p);
+    }
+    for (let i = 0; i < 5; i++)
+      for (const side of [-1, 1]) {
+        const post = box(0.35, 2.2, 0.35, dark);
+        post.position.set(-HALF - 2.5 - i * 3.6, 0.6, z0 + side * 2.05);
+        deck.add(post);
+      }
+    const rail = box(15.5, 0.18, 0.18, dark);
+    rail.position.set(-HALF - 2 - 7.5, 1.55, z0 - 2.05);
+    deck.add(rail);
+    const rail2 = rail.clone();
+    rail2.position.z = z0 + 2.05;
+    deck.add(rail2);
+    // A small T at the end, with a moored canoe.
+    const end = box(4.4, 0.22, 7, plank);
+    end.position.set(-HALF - 19, 0.25, z0);
+    deck.add(end);
+    this.scene.add(deck);
+    // Boardwalk along the north shore.
+    for (let i = 0; i < 26; i++) {
+      const p = box(1.8, 0.2, 2.6, plank, false);
+      p.position.set(-HALF + 6 + i * 2, 0.18, -HALF - 3.4);
+      p.rotation.y = (Math.random() - 0.5) * 0.05;
+      this.scene.add(p);
+    }
+    for (let i = 0; i < 9; i++) {
+      const post = box(0.25, 1.4, 0.25, dark);
+      post.position.set(-HALF + 5 + i * 6.2, 0.75, -HALF - 4.7);
+      this.scene.add(post);
+    }
+    const nRail = box(50, 0.14, 0.14, dark);
+    nRail.position.set(-HALF + 5 + 25, 1.35, -HALF - 4.7);
+    this.scene.add(nRail);
   }
 
   /** Map coordinates around the edge: A–G along the top and bottom, 1–7 down both sides. */
@@ -1420,7 +1568,7 @@ export class City3D {
     // Light: day -> golden hour -> lantern-lit dusk.
     this.dusk = lerp(this.dusk, this.duskTarget, Math.min(1, dt * 1.5));
     const d = this.dusk;
-    const day = new THREE.Color(0xcdeaff);
+    const day = new THREE.Color(0xd8ecdf);
     const gold = new THREE.Color(0xffd7a8);
     const night = new THREE.Color(0x4a4f86);
     const sky = d < 0.5 ? day.clone().lerp(gold, d * 2) : gold.clone().lerp(night, (d - 0.5) * 2);
@@ -1429,6 +1577,7 @@ export class City3D {
     this.sun.intensity = lerp(2.6, 0.55, d);
     this.sun.color.setHex(d < 0.5 ? 0xfff1d6 : 0xffb88a);
     this.hemi.intensity = lerp(1.1, 0.55, d);
+    for (const m of this.crystalMats) m.emissiveIntensity = 1.3 + d * 1.5 + Math.sin(t * 2) * 0.3;
     const lampOn = THREE.MathUtils.smoothstep(d, 0.35, 0.8);
     for (const m of this.lampMats) m.emissiveIntensity = 0.2 + lampOn * 3;
     for (const l of this.lampLights) l.intensity = lampOn * 22;

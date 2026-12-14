@@ -1440,3 +1440,18 @@ main.full {
     transform: scale(0) rotate(-30deg);
   }
 }
+
+kbd {
+  display: inline-block;
+  min-width: 1.4em;
+  padding: 0 5px;
+  border: 1.5px solid #1c1d26;
+  border-bottom-width: 3px;
+  border-radius: 6px;
+  background: #fff;
+  font: 700 11px/1.5 Inter, system-ui, sans-serif;
+  text-align: center;
+  color: #1c1d26;
+}
+.action { position: relative; }
+.action .hotkey { position: absolute; top: 6px; right: 6px; opacity: 0.55; }

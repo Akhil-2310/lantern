@@ -34,6 +34,8 @@ transparent chain: with public state there is no fog, no bluff and no hidden tre
 - **Tackle:** if your rival ends within 1 cell, both roll a d6 with onchain randomness. A strictly higher tackler roll wins: steal the treasure, or send a non-carrier back to their camp.
 - **Decoy** (2 per game): for 3 rounds, scans and the beacon report a fake district for you.
 
+**Keyboard:** WASD or arrow keys steer your move (Q E Z C for diagonals), 1–4 pick the action, Enter seals, Space stays put, Esc clears the plan.
+
 **Practice mode** plays the same rules offline against an AI, with no wallet. The AI only uses
 information a real player would have (its own report and the public beacon).
 
