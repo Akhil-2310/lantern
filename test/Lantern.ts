@@ -245,7 +245,7 @@ describe("Lantern", function () {
     it("lets the Runner decrypt their own position and exit, and nothing else", async function () {
       const id = await startGame({ x: 0, y: 6 });
       const v = await runnerView(id);
-      expect(v).to.include({ x: 0, y: 6, found: 0 });
+      expect(v).to.include({ x: 0, y: 6 });
       expect(isStreet(v.exit)).to.eq(true);
 
       const [x] = await game.getRunnerHandles(id);
@@ -288,6 +288,20 @@ describe("Lantern", function () {
       expect(await runnerView(id)).to.include({ x: 0, y: 0 });
       await round(id, { x: 2, y: 2 }); // legal
       expect(await runnerView(id)).to.include({ x: 2, y: 2 });
+    });
+
+    it("a cache on the start cell is looted at placement", async function () {
+      for (let i = 0; i < 4; i++) {
+        await (await game.connect(runner).createGame(true)).wait();
+        const id = await game.gameCount();
+        await (await game.connect(hunter).joinGame(id)).wait();
+        const c = (await oracleCaches(id)).find((p) => dist(p, { x: 3, y: 4 }) >= 3 && dist(p, { x: 4, y: 3 }) >= 3);
+        if (!c) continue;
+        const enc = await fhevm.createEncryptedInput(gameAddr, runner.address).add8(c.x).add8(c.y).encrypt();
+        await (await game.connect(runner).placeRunner(id, enc.handles[0], enc.handles[1], enc.inputProof)).wait();
+        expect((await runnerView(id)).found).to.be.greaterThanOrEqual(1);
+        return;
+      }
     });
 
     it("gives the Runner a hint equal to the distance to the nearest cache", async function () {

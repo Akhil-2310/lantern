@@ -1,7 +1,8 @@
 import { DeployFunction } from "hardhat-deploy/types";
 import { HardhatRuntimeEnvironment } from "hardhat/types";
 
-/** Zama's confidential test USDC on Sepolia (ERC7984ERC20Wrapper over an open-mint USDCMock). */
+/** Zama's confidential test USDC on Sepolia (ERC7984ERC20Wrapper over an open-mint USDCMock).
+ * Source: https://github.com/zama-ai/protocol-apps/blob/main/docs/addresses/testnet/sepolia.md */
 export const SEPOLIA_CUSDC = "0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639";
 export const SEPOLIA_USDC = "0x9b5Cd13b8eFbB58Dc25A05CF411D8056058aDFfF";
 

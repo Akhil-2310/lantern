@@ -228,7 +228,7 @@ contract Lantern is ZamaEthereumConfig {
         g.ry = FHE.select(ok, y, FHE.asEuint8(0));
         g.found = FHE.asEuint8(0);
 
-        _updateHint(g);
+        _loot(g); // a start on a cache counts (quietly: no alarm before the first round)
         _pushTrail(gameId, g.rx, g.ry, FHE.asEbool(false), FHE.asEbool(false));
         _shareRunnerState(g);
 
@@ -285,15 +285,7 @@ contract Lantern is ZamaEthereumConfig {
         }
 
         // 3. Loot caches.
-        ebool lootedNow = FHE.asEbool(false);
-        for (uint256 i = 0; i < CACHES; i++) {
-            ebool hit = FHE.and(_samePos(g.rx, g.ry, g.cx[i], g.cy[i]), FHE.not(g.looted[i]));
-            g.looted[i] = FHE.or(g.looted[i], hit);
-            g.found = FHE.add(g.found, FHE.asEuint8(hit));
-            lootedNow = FHE.or(lootedNow, hit);
-            FHE.allowThis(g.looted[i]);
-        }
-        _updateHint(g);
+        ebool lootedNow = _loot(g);
 
         // 4. Outcome: capture beats escape.
         ebool escaped = FHE.and(_samePos(g.rx, g.ry, g.exitX, g.exitY), FHE.ge(g.found, CACHES_TO_ESCAPE));
@@ -658,6 +650,19 @@ contract Lantern is ZamaEthereumConfig {
         FHE.allow(g.ry, g.runner);
         FHE.allow(g.found, g.runner);
         FHE.allow(g.hint, g.runner);
+    }
+
+    /// @dev Loot any unlooted cache on the Runner's cell, then refresh the hint.
+    function _loot(Game storage g) internal returns (ebool lootedNow) {
+        lootedNow = FHE.asEbool(false);
+        for (uint256 i = 0; i < CACHES; i++) {
+            ebool hit = FHE.and(_samePos(g.rx, g.ry, g.cx[i], g.cy[i]), FHE.not(g.looted[i]));
+            g.looted[i] = FHE.or(g.looted[i], hit);
+            g.found = FHE.add(g.found, FHE.asEuint8(hit));
+            lootedNow = FHE.or(lootedNow, hit);
+            FHE.allowThis(g.looted[i]);
+        }
+        _updateHint(g);
     }
 
     /// @dev Hint = Chebyshev distance to the nearest cache that has not been looted (15 if none).
