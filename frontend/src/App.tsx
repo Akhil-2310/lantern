@@ -4,7 +4,7 @@ import { CityMap } from "./components/CityMap";
 import { GameScreen } from "./components/GameScreen";
 import { Practice } from "./components/Practice";
 import { HowToPlay } from "./components/HowToPlay";
-import { DEPLOYED, FAUCET_ADDRESS, LANTERN_ADDRESS, TOKEN_ADDRESS, connectWallet, errorText, send, formatUsdc, shortAddr, type Wallet } from "./lib/chain";
+import { DEPLOYED, FAUCET_ADDRESS, LANTERN_ADDRESS, TOKEN_ADDRESS, connectWallet, errorText, publicRpc, readFaucet, readToken, send, formatUsdc, shortAddr, type Wallet } from "./lib/chain";
 import { getFhe, userDecrypt } from "./lib/fhe";
 import { CREWS, MAX_ROUNDS, Phase, STAKE, parseGame, type GameState } from "./lib/game";
 import { readLantern } from "./lib/history";
@@ -74,9 +74,9 @@ export default function App() {
 
   const loadAccount = useCallback(async () => {
     if (!wallet || !DEPLOYED) return;
-    setOperator(await wallet.token.isOperator(wallet.address, LANTERN_ADDRESS));
-    setNextClaim(Number(await wallet.faucet.nextClaimAt(wallet.address)));
-    setEth(await wallet.provider.getBalance(wallet.address));
+    setOperator(await readToken.isOperator(wallet.address, LANTERN_ADDRESS));
+    setNextClaim(Number(await readFaucet.nextClaimAt(wallet.address)));
+    setEth(await publicRpc.getBalance(wallet.address));
   }, [wallet]);
   useEffect(() => {
     loadAccount().catch((e) => setError(errorText(e)));
@@ -97,7 +97,7 @@ export default function App() {
   const reveal = () =>
     task("Decrypting your balance", async () => {
       if (!wallet || !fhe) return;
-      const h: string = await wallet.token.confidentialBalanceOf(wallet.address);
+      const h: string = await readToken.confidentialBalanceOf(wallet.address);
       const r = await withRetry(() => userDecrypt(fhe, wallet.signer, [{ handle: h, contract: TOKEN_ADDRESS }], [LANTERN_ADDRESS, TOKEN_ADDRESS]));
       setBalance(BigInt(r[h] ?? 0));
     });

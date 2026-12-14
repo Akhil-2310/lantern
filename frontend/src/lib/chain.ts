@@ -11,6 +11,18 @@ export const FAUCET_ABI = deployment.faucet.abi;
 export const TOKEN_ABI = deployment.token.abi;
 export const DEPLOYED = !!LANTERN_ADDRESS;
 
+/**
+ * All reads go through a public Sepolia RPC. Wallet RPCs (MetaMask's) are rate-limited and often
+ * fail calls with "missing revert data"; the wallet is only used to sign.
+ */
+export const publicRpc = new JsonRpcProvider(
+  import.meta.env.VITE_SEPOLIA_RPC || "https://ethereum-sepolia-rpc.publicnode.com",
+  11155111,
+  { staticNetwork: true },
+);
+export const readToken = new Contract(TOKEN_ADDRESS, TOKEN_ABI, publicRpc);
+export const readFaucet = new Contract(FAUCET_ADDRESS, FAUCET_ABI, publicRpc);
+
 declare global {
   interface Window {
     ethereum?: Eip1193Provider & { on?: (e: string, cb: (...a: unknown[]) => void) => void };
@@ -123,12 +135,6 @@ export function errorText(e: unknown): string {
  * Simulate a transaction before asking the wallet to sign it, so a revert shows its real reason
  * instead of the wallet's generic "execution reverted".
  */
-const publicRpc = new JsonRpcProvider(
-  import.meta.env.VITE_SEPOLIA_RPC || "https://ethereum-sepolia-rpc.publicnode.com",
-  11155111,
-  { staticNetwork: true },
-);
-
 export async function send(c: Contract, method: string, ...args: unknown[]) {
   // Simulate on a public RPC: wallet RPCs often strip revert data ("missing revert data").
   const from = await (c.runner as JsonRpcSigner).getAddress();
@@ -137,9 +143,13 @@ export async function send(c: Contract, method: string, ...args: unknown[]) {
   // A seal (or timeout claim) that resolves the round runs the whole round in FHE (~12M gas).
   // Whether yours resolves depends on whether the rival's seal lands first, which can change
   // between the wallet's gas estimate and inclusion, so always leave room for the heavy path.
-  const overrides = RESOLVING.has(method) ? { gasLimit: 15_000_000n } : {};
+  // Estimate here too, so the wallet doesn't have to (its RPC is what fails).
+  const est: bigint = await sim.getFunction(method).estimateGas(...args, { from });
+  const overrides = { gasLimit: RESOLVING.has(method) ? 15_000_000n : (est * 13n) / 10n };
   const tx = await c.getFunction(method)(...args, overrides);
-  return tx.wait();
+  const rc = await publicRpc.waitForTransaction(tx.hash, 1, 300_000);
+  if (!rc || rc.status !== 1) throw new Error("The transaction failed onchain. Try again in a moment.");
+  return rc;
 }
 
 const RESOLVING = new Set(["sealOrders", "claimTimeout"]);

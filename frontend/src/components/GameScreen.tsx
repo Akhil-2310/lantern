@@ -304,7 +304,9 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
       [EndReason.Cancelled]: "This game was cancelled before anyone joined.",
     };
     stage =
-      me === null
+      game.endReason === EndReason.Cancelled
+        ? { kind: "spectate", label: "This game was cancelled before anyone joined. The stake was refunded." }
+        : me === null
         ? { kind: "spectate", label: `Game over. ${reasons[game.endReason] ?? ""}` }
         : { kind: "over", result: game.endReason === EndReason.Draw ? "draw" : won ? "win" : "loss", reason: reasons[game.endReason] ?? "" };
   } else if (me === null) stage = { kind: "spectate", label: game.phase === Phase.Open ? "Waiting for a second crew" : "Spectating: positions are encrypted" };
