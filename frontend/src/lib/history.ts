@@ -12,6 +12,10 @@ const CHUNK = 9_000;
 
 export const readProvider = new JsonRpcProvider(RPC, 11155111, { staticNetwork: true });
 export const readLantern = new Contract(LANTERN_ADDRESS || "0x0000000000000000000000000000000000000001", LANTERN_ABI, readProvider);
+// Event logs go to an RPC that allows wide block ranges: keyed RPCs on free plans often cap
+// eth_getLogs to a handful of blocks (Alchemy's free tier allows 10).
+const LOGS_RPC = import.meta.env.VITE_LOGS_RPC || "https://ethereum-sepolia-rpc.publicnode.com";
+const logLantern = new Contract(readLantern.target, LANTERN_ABI, new JsonRpcProvider(LOGS_RPC, 11155111, { staticNetwork: true }));
 
 export type Revealed = { round: number; status: number; beacon: number };
 
@@ -24,7 +28,7 @@ export async function revealedRounds(gameId: bigint): Promise<Revealed[]> {
   const entry = cache.get(k) ?? { toBlock: Math.max(DEPLOY_BLOCK, latest - 50_000) - 1, logs: [] };
   for (let from = entry.toBlock + 1; from <= latest; from += CHUNK) {
     const to = Math.min(latest, from + CHUNK - 1);
-    const logs = (await readLantern.queryFilter(readLantern.filters.RoundRevealed(gameId), from, to)) as EventLog[];
+    const logs = (await logLantern.queryFilter(logLantern.filters.RoundRevealed(gameId), from, to)) as EventLog[];
     entry.logs.push(...logs);
     entry.toBlock = to;
   }

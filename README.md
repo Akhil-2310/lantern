@@ -81,6 +81,13 @@ npm test                         # contract tests on Zama's FHEVM mock
 cd frontend && npm run dev       # http://localhost:5173
 ```
 
+The frontend reads chain state from a public Sepolia RPC. To use your own, put it in `frontend/.env.local` (gitignored):
+
+```bash
+VITE_SEPOLIA_RPC=https://eth-sepolia.g.alchemy.com/v2/<your-key>   # reads, gas estimates, receipts, FHE SDK
+VITE_LOGS_RPC=https://ethereum-sepolia-rpc.publicnode.com          # optional: event logs need wide block ranges
+```
+
 Deploy your own copy:
 
 ```bash
