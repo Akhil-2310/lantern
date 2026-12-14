@@ -668,6 +668,7 @@ export class City3D {
     // Thickets: the impassable cells, each district with its own trees.
     for (let y = 1; y < SIZE; y += 2) for (let x = 1; x < SIZE; x += 2) if (!(x === 3 && y === 3)) this.buildThicket({ x, y }, trees);
     this.buildShrine();
+    this.buildGridLabels();
 
     // Camps.
     for (const crew of [0, 1] as Crew[]) this.buildCamp(crew);
@@ -814,6 +815,23 @@ export class City3D {
       sign.scale.multiplyScalar(0.55);
       sign.position.set(c0.x + B / 2 - 2, 2.4, c0.z + B / 2 - 0.4);
       this.scene.add(sign);
+    }
+  }
+
+  /** Map coordinates around the edge: A–G along the top and bottom, 1–7 down both sides. */
+  private buildGridLabels() {
+    const style = { color: "#3b2a12", bg: "#fff3cf", size: 44, border: "#1c1d26" };
+    const put = (text: string, x: number, z: number) => {
+      const s = textSprite(text, style);
+      s.scale.multiplyScalar(1.45);
+      s.position.set(x, 2, z);
+      this.scene.add(s);
+    };
+    for (let i = 0; i < SIZE; i++) {
+      put("ABCDEFG"[i], cx(i), -HALF - 3.6);
+      put("ABCDEFG"[i], cx(i), HALF + 3.6);
+      put(String(i + 1), -HALF - 3.6, cx(i));
+      put(String(i + 1), HALF + 3.6, cx(i));
     }
   }
 
@@ -1058,11 +1076,10 @@ export class City3D {
     this.duskTarget = v.dusk ?? 0;
     if ((v.shiftX ?? 0) !== (prev.shiftX ?? 0)) this.resize();
 
-    // Camera side: your hideout toward you.
+    // Camera: straight on, like a map on the table. Column A is on the left, row 1 at the top.
     if (v.me !== prev.me && v.me !== undefined) {
-      const sx = v.me === 0 ? -1 : 1;
-      const endTarget = new THREE.Vector3(sx * 3, 0, -sx * 3);
-      const endPos = new THREE.Vector3(sx * 58, 104, -sx * 98);
+      const endTarget = new THREE.Vector3(0, 0, 6);
+      const endPos = new THREE.Vector3(0, 124, 96);
       const mine = v.units.find((u) => u.crew === v.me);
       if (v.mode === "game" && mine) {
         // Swoop: start close behind your crew as it drops in, then pull back to the whole city.
