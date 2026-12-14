@@ -4,7 +4,7 @@ import { CityMap } from "./components/CityMap";
 import { GameScreen } from "./components/GameScreen";
 import { Practice } from "./components/Practice";
 import { HowToPlay } from "./components/HowToPlay";
-import { DEPLOYED, FAUCET_ADDRESS, LANTERN_ADDRESS, TOKEN_ADDRESS, connectWallet, errorText, formatUsdc, shortAddr, type Wallet } from "./lib/chain";
+import { DEPLOYED, FAUCET_ADDRESS, LANTERN_ADDRESS, TOKEN_ADDRESS, connectWallet, errorText, send, formatUsdc, shortAddr, type Wallet } from "./lib/chain";
 import { getFhe, userDecrypt } from "./lib/fhe";
 import { CREWS, MAX_ROUNDS, Phase, STAKE, parseGame, type GameState } from "./lib/game";
 import { readLantern } from "./lib/history";
@@ -48,6 +48,7 @@ export default function App() {
   const [balance, setBalance] = useState<bigint | null>(null);
   const [operator, setOperator] = useState<boolean | null>(null);
   const [nextClaim, setNextClaim] = useState(0);
+  const [eth, setEth] = useState<bigint | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const connect = useCallback(async () => {
@@ -75,6 +76,7 @@ export default function App() {
     if (!wallet || !DEPLOYED) return;
     setOperator(await wallet.token.isOperator(wallet.address, LANTERN_ADDRESS));
     setNextClaim(Number(await wallet.faucet.nextClaimAt(wallet.address)));
+    setEth(await wallet.provider.getBalance(wallet.address));
   }, [wallet]);
   useEffect(() => {
     loadAccount().catch((e) => setError(errorText(e)));
@@ -103,7 +105,7 @@ export default function App() {
   const claim = () =>
     task("Minting and wrapping 100 cUSDC", async () => {
       if (!wallet) return;
-      await (await wallet.faucet.claim()).wait();
+      await send(wallet.faucet, "claim");
       await loadAccount();
       setBalance(null);
     });
@@ -112,7 +114,7 @@ export default function App() {
     task("Letting Lantern move your stake", async () => {
       if (!wallet) return;
       const until = Math.floor(Date.now() / 1000) + 30 * 24 * 3600;
-      await (await wallet.token.setOperator(LANTERN_ADDRESS, until)).wait();
+      await send(wallet.token, "setOperator", LANTERN_ADDRESS, until);
       await loadAccount();
     });
 
@@ -160,6 +162,15 @@ export default function App() {
       {error && (
         <div className="banner error" onClick={() => setError(null)}>
           {error}
+        </div>
+      )}
+      {wallet && eth !== null && eth < 2_000_000_000_000_000n && route !== "practice" && (
+        <div className="banner warn">
+          This wallet has {(Number(eth) / 1e18).toFixed(4)} Sepolia ETH. Onchain moves need gas: get about 0.01 ETH from a{" "}
+          <a href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia" target="_blank" rel="noreferrer">
+            Sepolia faucet
+          </a>
+          , then reload.
         </div>
       )}
       {!DEPLOYED && route !== "practice" && (
@@ -260,8 +271,7 @@ function Lobby({
 
   const create = () =>
     run("create", async () => {
-      const tx = await wallet!.lantern.createGame();
-      const rc = await tx.wait();
+      const rc = await send(wallet!.lantern, "createGame");
       for (const l of rc.logs) {
         try {
           const parsed = wallet!.lantern.interface.parseLog(l);
@@ -274,7 +284,7 @@ function Lobby({
 
   const join = (id: bigint) =>
     run(`join-${id}`, async () => {
-      await (await wallet!.lantern.joinGame(id)).wait();
+      await send(wallet!.lantern, "joinGame", id);
       onOpen(id);
     });
 

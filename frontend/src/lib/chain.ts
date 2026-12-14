@@ -1,4 +1,4 @@
-import { BrowserProvider, Contract, type Eip1193Provider, type JsonRpcSigner } from "ethers";
+import { BrowserProvider, Contract, Interface, type Eip1193Provider, type JsonRpcSigner } from "ethers";
 import deployment from "../contracts/deployment.json";
 
 export const SEPOLIA_CHAIN_ID = 11155111n;
@@ -67,11 +67,64 @@ export function formatUsdc(v: bigint) {
   return frac ? (Number(whole) + frac).toFixed(2) : whole.toString();
 }
 
+const IFACES = [new Interface(LANTERN_ABI), new Interface(FAUCET_ABI), new Interface(TOKEN_ABI)];
+
+const FRIENDLY: Record<string, string> = {
+  CoolingDown: "You already claimed cUSDC. The faucet gives each address 100 cUSDC every 12 hours.",
+  ERC7984UnauthorizedSpender: "Lantern isn't allowed to take your stake yet. Click “Allow” in step 3 first.",
+  WrongPhase: "This game isn't in the right state for that (it may have started or ended already).",
+  NotAPlayer: "This wallet isn't one of the two crews in this game.",
+  AlreadySealed: "You've already sealed your orders this round.",
+  CannotJoinOwnGame: "You can't join your own game. Open it from a second wallet.",
+  DeadlineNotReached: "The move deadline hasn't passed yet.",
+  DeadlinePassed: "The move deadline passed. Use “move on” to continue the game.",
+  NothingToReveal: "There's no round result waiting to be published.",
+};
+
+/** Find raw revert data anywhere in an ethers / EIP-1193 error. */
+function revertData(e: unknown): string | null {
+  const seen = new Set<unknown>();
+  const walk = (v: unknown): string | null => {
+    if (!v || typeof v !== "object" || seen.has(v)) return null;
+    seen.add(v);
+    const d = (v as { data?: unknown }).data;
+    if (typeof d === "string" && /^0x[0-9a-f]{8}/i.test(d)) return d;
+    for (const k of ["data", "error", "info", "cause", "payload"]) {
+      const r = walk((v as Record<string, unknown>)[k]);
+      if (r) return r;
+    }
+    return null;
+  };
+  return walk(e);
+}
+
 /** Turn an ethers / wallet error into one readable line. */
 export function errorText(e: unknown): string {
   const err = e as { shortMessage?: string; reason?: string; message?: string; info?: { error?: { message?: string } } };
   const raw = err?.reason || err?.shortMessage || err?.info?.error?.message || err?.message || String(e);
   if (/user rejected|denied/i.test(raw)) return "You cancelled the request in your wallet.";
-  if (/CoolingDown/i.test(raw)) return "The faucet is cooling down for your address (one claim every 12 hours).";
+  if (/insufficient funds/i.test(raw + (err?.message ?? ""))) return "Your wallet doesn't have enough Sepolia ETH for gas. Get some from a Sepolia faucet.";
+  const data = revertData(e);
+  if (data) {
+    for (const i of IFACES) {
+      try {
+        const parsed = i.parseError(data);
+        if (parsed) return FRIENDLY[parsed.name] ?? `The contract refused this (${parsed.name}).`;
+      } catch {
+        /* not this contract's error */
+      }
+    }
+  }
+  console.error("Lantern transaction error", e);
   return raw.length > 220 ? raw.slice(0, 220) + "…" : raw;
+}
+
+/**
+ * Simulate a transaction before asking the wallet to sign it, so a revert shows its real reason
+ * instead of the wallet's generic "execution reverted".
+ */
+export async function send(c: Contract, method: string, ...args: unknown[]) {
+  await c.getFunction(method).staticCall(...args);
+  const tx = await c.getFunction(method)(...args);
+  return tx.wait();
 }

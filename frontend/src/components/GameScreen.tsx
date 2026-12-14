@@ -6,7 +6,7 @@ import type { FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import type { CityFx } from "./CityMap";
 import { Playfield, type FeedItem, type PlayModel, type Replay, type Stage } from "./Playfield";
 import type { ChestState } from "../game/City3D";
-import { LANTERN_ADDRESS, TOKEN_ADDRESS, errorText, shortAddr, type Wallet } from "../lib/chain";
+import { LANTERN_ADDRESS, TOKEN_ADDRESS, errorText, send, shortAddr, type Wallet } from "../lib/chain";
 import type { Report } from "../lib/engine";
 import { ZERO_HANDLE, publicDecrypt, userDecrypt } from "../lib/fhe";
 import { CREWS, EndReason, HOME, Phase, UNSEEN, chestAt, parseGame, type ActId, type Crew, type GameState, type Pos, type RoundIntel } from "../lib/game";
@@ -209,7 +209,9 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
       mem.actions[round] = action;
       saveMemory(gameId, wallet.address, mem);
       setBusy("Confirm in your wallet");
-      const tx = await wallet.lantern.sealOrders(gameId, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, rev.clear, rev.proof);
+      const args = [gameId, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, rev.clear, rev.proof];
+      await wallet.lantern.sealOrders.staticCall(...args);
+      const tx = await wallet.lantern.sealOrders(...args);
       setBusy("Sealing your orders onchain");
       setBusyDetail("The coprocessor applies your encrypted move. Nobody can see where you went.");
       await tx.wait();
@@ -218,17 +220,17 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
   const publish = () =>
     run("Publishing the result", async () => {
       const rev = await freshReveal();
-      await (await wallet!.lantern.revealRound(gameId, rev.clear, rev.proof)).wait();
+      await send(wallet!.lantern, "revealRound", gameId, rev.clear, rev.proof);
     });
 
   const claimTimeout = () =>
     run("Moving the game on", async () => {
       const rev = await freshReveal();
-      await (await wallet!.lantern.claimTimeout(gameId, rev.clear, rev.proof)).wait();
+      await send(wallet!.lantern, "claimTimeout", gameId, rev.clear, rev.proof);
     });
 
-  const join = () => run("Joining", async () => void (await (await wallet!.lantern.joinGame(gameId)).wait()));
-  const cancel = () => run("Cancelling", async () => void (await (await wallet!.lantern.cancelGame(gameId)).wait()));
+  const join = () => run("Joining", async () => void (await send(wallet!.lantern, "joinGame", gameId)));
+  const cancel = () => run("Cancelling", async () => void (await send(wallet!.lantern, "cancelGame", gameId)));
 
   const liftFog = () =>
     run("Lifting the fog", async () => {
