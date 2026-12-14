@@ -26,5 +26,5 @@ const func: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
   console.log(`Lantern:       ${lantern.address}`);
 };
 export default func;
-func.id = "deploy_lantern_v2";
+func.id = "deploy_lantern_v3";
 func.tags = ["Lantern"];

@@ -1,113 +1,114 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {FHE, ebool, euint8, euint64, externalEuint8, externalEbool} from "@fhevm/solidity/lib/FHE.sol";
+import {FHE, ebool, euint8, euint64, externalEuint8} from "@fhevm/solidity/lib/FHE.sol";
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984.sol";
 
-/// @title Lantern: a city chase where the Runner's trail is encrypted onchain
-/// @notice Two players, two roles. The Runner moves through an 8x8 city with an encrypted position,
-/// hunting for hidden caches before slipping out through a secret extraction point. The Hunter
-/// commands two police units and must corner the Runner using alarms, scans and deduction.
-/// Stakes and action fees are paid in Zama's confidential cUSDC (ERC-7984).
+/// @title Lantern: an encrypted treasure hunt through a city at night
+/// @notice Two crews sneak through a 7x7 city to four chests around the central vault. Only one chest
+/// holds the treasure, and only the player who opens it learns which. Bring it back to your hideout
+/// to win the pot. Positions, orders, chest contents, who carries the treasure, scans, decoys and
+/// tackle dice are all encrypted onchain with Zama FHE. Each player can decrypt only their own report.
 ///
-/// Board: x and y in [0, 8). Cells where both x and y are odd are buildings (impassable).
+/// Board: x and y in [0, 7). Cells where both x and y are odd are buildings (impassable).
+/// Distances are Chebyshev (a move of 1 reaches the 8 surrounding cells).
 /// Districts: 0 = Docks (NW), 1 = Uptown (NE), 2 = Market (SW), 3 = Old Town (SE).
+/// Crew 0 hides out at (0, 6) in the Market; crew 1 at (6, 0) in Uptown.
+/// Chests sit at the four corners of the central vault: (2, 2), (4, 2), (2, 4), (4, 4).
 ///
-/// Rounds are simultaneous: both players commit encrypted orders before anything moves.
-///   1. Hunter tx: publishes the KMS-verified result of the previous round, then commits
-///      encrypted orders for both units (and an encrypted, optional scan).
-///   2. Runner tx: commits an encrypted move (and an encrypted, optional flare) and resolves the
-///      round: units and Runner move at the same time, then capture, loot, alarm and escape checks.
-///      The round's public outcome (sighting, status, new unit positions) becomes decryptable.
-/// Neither player can react to the other's move, and two transactions settle a round.
-/// When a game ends, the whole hidden history is made publicly decryptable for a verified replay.
+/// A round: both players seal an encrypted move (up to 2 cells, 1 while carrying the treasure) and
+/// one encrypted action (none, scan, tackle, decoy). Each move is applied when it is sealed, and the
+/// second seal resolves the round (tackles, scans, sightings, extraction). Nobody can react to the
+/// other's order. The round's public outcome (game status and, every second round, the treasure
+/// beacon) is published with a KMS decryption proof in the next transaction. When the game ends,
+/// the whole hidden history becomes publicly decryptable for a verified replay.
 contract Lantern is ZamaEthereumConfig {
     // ---------------------------------------------------------------- constants
 
-    uint8 public constant SIZE = 8;
-    uint8 public constant CACHES = 3;
-    uint8 public constant CACHES_TO_ESCAPE = 2;
-    uint8 public constant MAX_ROUNDS = 15;
-    uint8 public constant RUNNER_SPEED = 2;
-    uint8 public constant UNIT_SPEED = 1;
-    uint8 public constant SCAN_RANGE = 2;
-    uint8 public constant MIN_START_DISTANCE = 3;
-    /// @dev Alarm chance out of 256 on a normal round and on a round where a cache was looted.
-    uint8 public constant ALARM_QUIET = 48; // ~19%
-    uint8 public constant ALARM_LOOT = 160; // ~62%
-    /// @dev cUSDC amounts (6 decimals).
-    uint64 public constant STAKE = 10_000_000; // 10 cUSDC
-    uint64 public constant FLARE_COST = 2_000_000; // 2 cUSDC
-    uint64 public constant SCAN_COST = 1_000_000; // 1 cUSDC
-    uint64 public constant TURN_TIMEOUT = 10 minutes;
+    uint8 public constant SIZE = 7;
+    uint8 public constant CHESTS = 4;
+    uint8 public constant MAX_ROUNDS = 10;
+    uint8 public constant SPEED = 2;
+    uint8 public constant CARRY_SPEED = 1;
+    uint8 public constant SIGHT = 2;
+    uint8 public constant DECOYS = 2;
+    uint8 public constant DECOY_ROUNDS = 3;
+    uint8 public constant MAX_STRIKES = 2;
+    /// @dev 1 cUSDC (6 decimals).
+    uint64 public constant STAKE = 1_000_000;
+    uint64 public constant TURN_TIMEOUT = 3 minutes;
 
+    uint8 public constant ACT_NONE = 0;
+    uint8 public constant ACT_SCAN = 1;
+    uint8 public constant ACT_TACKLE = 2;
+    uint8 public constant ACT_DECOY = 3;
+
+    /// @dev Encrypted "nobody holds the treasure yet" value of `holder`; otherwise crew index + 1.
+    uint8 internal constant IN_VAULT = 0;
+    /// @dev Public round status: 0 running, 1 crew 0 extracted, 2 crew 1 extracted, 3 draw.
     uint8 internal constant STATUS_RUNNING = 0;
-    uint8 internal constant STATUS_ESCAPED = 1;
-    uint8 internal constant STATUS_CAUGHT = 2;
+    uint8 internal constant STATUS_DRAW = 3;
+    uint8 internal constant UNSEEN = 255;
 
     // ---------------------------------------------------------------- types
 
     enum Phase {
         None,
         Open, // waiting for a second player
-        RunnerPlace, // Runner secretly picks a start cell
-        HunterTurn, // Hunter commits encrypted unit orders
-        RunnerTurn, // Runner commits an encrypted move and resolves the round
+        Playing, // both players seal orders for the current round
         Finished
     }
 
     enum EndReason {
         None,
-        Escaped,
-        Caught,
-        OutOfTime,
-        Timeout,
+        Extracted,
+        Draw,
+        Forfeit,
         Cancelled
     }
 
+    /// @notice Everything a crew may decrypt about the current round. Allowed to that crew only.
+    struct Report {
+        euint8 x;
+        euint8 y;
+        ebool carrying;
+        euint8 seeX; // opponent's cell if within SIGHT, else 255
+        euint8 seeY;
+        ebool seeCarrying; // opponent carries the treasure (only true when seen)
+        euint8 scan; // 0 = no scan, else the opponent's district + 1 (a decoy can fake it)
+        euint8 chest; // 0 = no chest here, 1 = empty chest, 2 = you took the treasure
+        euint8 tackle; // 0 = no contest, 1 = you won, 2 = you lost
+        euint8 myRoll; // dice of the last contest (0 if none)
+        euint8 theirRoll;
+        euint8 decoys; // decoys left
+    }
+
+    struct Crew {
+        address player;
+        euint8 action; // sealed action for the current round
+        euint8 decoyDistrict;
+        euint8 decoyTtl;
+        euint64 staked;
+        uint8 strikes; // missed deadlines
+        bool sealed_; // sealed orders for the current round
+    }
+
     struct Game {
-        address runner;
-        address hunter;
-        address creator;
         Phase phase;
         uint8 round;
         uint64 deadline;
-        // Police units (public between rounds)
-        uint8[2] ax;
-        uint8[2] ay;
-        // Runner state (encrypted, readable by the Runner only)
-        euint8 rx;
-        euint8 ry;
-        euint8 found; // caches looted
-        euint8 hint; // distance to the nearest unlooted cache (Chebyshev), 15 if none left
-        euint8 exitX;
-        euint8 exitY;
-        // Caches (encrypted, readable by nobody until the game ends)
-        euint8[3] cx;
-        euint8[3] cy;
-        ebool[3] looted;
-        // The Hunter's committed orders for this round (encrypted, readable by the Hunter only)
-        euint8[2] ox;
-        euint8[2] oy;
-        ebool scanOn;
-        ebool scanSecond; // scan from unit 1 instead of unit 0
-        // Round outcome awaiting public decryption
-        bool revealPending;
-        ebool pendingSighted;
-        euint8 pendingDistrict;
-        euint8 pendingStatus;
-        euint8[2] pendingAx;
-        euint8[2] pendingAy;
-        // Last public sighting
-        bool lastSighted;
-        uint8 lastDistrict;
-        uint8 lastSightingRound;
-        // Stakes and action fees
-        euint64 pot;
-        // Outcome
         address winner;
         EndReason endReason;
+        euint8 realChest; // 0..3, which chest holds the treasure
+        euint8 holder; // IN_VAULT, or crew index + 1
+        euint64 pot;
+        // Public outcome of the last resolved round, awaiting its decryption proof
+        bool revealPending;
+        euint8 pendingStatus;
+        euint8 pendingBeacon; // 0 = no beacon, 1..4 = district + 1 of the treasure, 5 = still in the vault
+        uint8 lastBeacon; // last published beacon
+        uint8 lastBeaconRound;
     }
 
     // ---------------------------------------------------------------- storage
@@ -115,37 +116,40 @@ contract Lantern is ZamaEthereumConfig {
     IERC7984 public immutable token;
     uint256 public gameCount;
     mapping(uint256 => Game) internal _games;
+    mapping(uint256 => Crew[2]) internal _crews;
+    mapping(uint256 => Report[2]) internal _reports;
 
-    /// @dev Encrypted history for the post-game replay, one entry per Runner action (placement included).
-    mapping(uint256 => euint8[]) internal _trailX;
-    mapping(uint256 => euint8[]) internal _trailY;
-    mapping(uint256 => ebool[]) internal _trailFlare;
-    mapping(uint256 => ebool[]) internal _trailAlarm;
+    /// @dev Hidden history for the replay: per crew, one entry per round (index 0 = start).
+    mapping(uint256 => mapping(uint256 => euint8[])) internal _trailX;
+    mapping(uint256 => mapping(uint256 => euint8[])) internal _trailY;
+    mapping(uint256 => mapping(uint256 => euint8[])) internal _trailAction;
+    /// @dev Per round: both crews' tackle dice and the holder after the round.
+    mapping(uint256 => euint8[]) internal _rolls0;
+    mapping(uint256 => euint8[]) internal _rolls1;
+    mapping(uint256 => euint8[]) internal _holders;
 
     // ---------------------------------------------------------------- events
 
-    event GameCreated(uint256 indexed gameId, address indexed creator, bool creatorIsRunner);
-    event GameJoined(uint256 indexed gameId, address indexed runner, address indexed hunter);
-    event RunnerPlaced(uint256 indexed gameId);
-    /// @notice The Hunter committed encrypted orders for `round`.
-    event OrdersCommitted(uint256 indexed gameId, uint8 round);
-    /// @notice The Runner moved and `round` was resolved; its outcome handles are now publicly decryptable.
-    event RoundResolved(uint256 indexed gameId, uint8 round, bytes32 sighted, bytes32 district, bytes32 status);
+    event GameCreated(uint256 indexed gameId, address indexed creator);
+    event GameJoined(uint256 indexed gameId, address indexed crew0, address indexed crew1);
+    /// @notice `crew` sealed encrypted orders for `round` (nothing about them is public).
+    event OrdersSealed(uint256 indexed gameId, uint8 round, uint8 crew);
+    /// @notice `round` was resolved; its public outcome handles are now decryptable by anyone.
+    event RoundResolved(uint256 indexed gameId, uint8 round, bytes32 status, bytes32 beacon);
     /// @notice The verified public outcome of `round`.
-    event RoundRevealed(uint256 indexed gameId, uint8 round, bool sighted, uint8 district, uint8[2] ax, uint8[2] ay);
-    /// @notice Scan answer handle for `round`; only the Hunter can decrypt it (it is false if no scan was bought).
-    event ScanResult(uint256 indexed gameId, uint8 round, bytes32 inRange);
+    event RoundRevealed(uint256 indexed gameId, uint8 round, uint8 status, uint8 beacon);
+    event Strike(uint256 indexed gameId, uint8 round, uint8 crew, uint8 strikes);
     event GameFinished(uint256 indexed gameId, address indexed winner, EndReason reason);
 
     // ---------------------------------------------------------------- errors
 
     error WrongPhase();
-    error NotYourTurn();
     error NotAPlayer();
+    error AlreadySealed();
     error CannotJoinOwnGame();
     error DeadlineNotReached();
+    error DeadlinePassed();
     error NothingToReveal();
-    error RevealFirst();
 
     constructor(IERC7984 token_) {
         token = token_;
@@ -153,382 +157,241 @@ contract Lantern is ZamaEthereumConfig {
 
     // ================================================================ lobby
 
-    /// @notice Open a new game and stake `STAKE` cUSDC. The caller must have set this contract as an
-    /// operator on the token (`token.setOperator(lantern, until)`).
-    /// @param asRunner true to play the Runner, false to play the Hunter.
-    function createGame(bool asRunner) external returns (uint256 gameId) {
+    /// @notice Open a new game as crew 0 and stake `STAKE` cUSDC. The caller must have made this
+    /// contract an operator on the token (`token.setOperator(lantern, until)`).
+    function createGame() external returns (uint256 gameId) {
         gameId = ++gameCount;
         Game storage g = _games[gameId];
-        g.creator = msg.sender;
-        if (asRunner) g.runner = msg.sender;
-        else g.hunter = msg.sender;
         g.phase = Phase.Open;
         g.pot = FHE.asEuint64(0);
-        _collect(g, msg.sender, FHE.asEuint64(STAKE));
-        emit GameCreated(gameId, msg.sender, asRunner);
+        _crews[gameId][0].player = msg.sender;
+        _crews[gameId][0].staked = _collect(g, msg.sender);
+        emit GameCreated(gameId, msg.sender);
     }
 
-    /// @notice Join an open game in the remaining role and stake `STAKE` cUSDC. Hides the caches and
-    /// the extraction point using onchain randomness.
+    /// @notice Join an open game as crew 1 and stake `STAKE` cUSDC. Onchain randomness picks the
+    /// real chest; nobody can read it.
     function joinGame(uint256 gameId) external {
         Game storage g = _games[gameId];
         if (g.phase != Phase.Open) revert WrongPhase();
-        if (msg.sender == g.creator) revert CannotJoinOwnGame();
-        if (g.runner == address(0)) g.runner = msg.sender;
-        else g.hunter = msg.sender;
+        Crew[2] storage c = _crews[gameId];
+        if (msg.sender == c[0].player) revert CannotJoinOwnGame();
+        c[1].player = msg.sender;
+        c[1].staked = _collect(g, msg.sender);
 
-        _collect(g, msg.sender, FHE.asEuint64(STAKE));
+        g.realChest = FHE.randEuint8(CHESTS);
+        g.holder = FHE.asEuint8(IN_VAULT);
+        FHE.allowThis(g.realChest);
+        FHE.allowThis(g.holder);
 
-        // Police units start at HQ in the middle of the city.
-        g.ax = [3, 4];
-        g.ay = [4, 3];
-
-        for (uint256 i = 0; i < CACHES; i++) {
-            (g.cx[i], g.cy[i]) = _randomStreetCell();
-            g.looted[i] = FHE.asEbool(false);
-            FHE.allowThis(g.cx[i]);
-            FHE.allowThis(g.cy[i]);
-            FHE.allowThis(g.looted[i]);
+        for (uint8 i = 0; i < 2; i++) {
+            (uint8 hx, uint8 hy) = home(i);
+            Report storage r = _reports[gameId][i];
+            r.x = FHE.asEuint8(hx);
+            r.y = FHE.asEuint8(hy);
+            r.carrying = FHE.asEbool(false);
+            r.seeX = FHE.asEuint8(UNSEEN);
+            r.seeY = FHE.asEuint8(UNSEEN);
+            r.seeCarrying = FHE.asEbool(false);
+            r.scan = FHE.asEuint8(0);
+            r.chest = FHE.asEuint8(0);
+            r.tackle = FHE.asEuint8(0);
+            r.myRoll = FHE.asEuint8(0);
+            r.theirRoll = FHE.asEuint8(0);
+            r.decoys = FHE.asEuint8(DECOYS);
+            c[i].decoyDistrict = FHE.asEuint8(0);
+            c[i].decoyTtl = FHE.asEuint8(0);
+            FHE.allowThis(c[i].decoyDistrict);
+            FHE.allowThis(c[i].decoyTtl);
+            _shareReport(gameId, i);
+            _trailX[gameId][i].push(r.x);
+            _trailY[gameId][i].push(r.y);
+            _trailAction[gameId][i].push(FHE.asEuint8(ACT_NONE));
         }
-        (g.exitX, g.exitY) = _randomStreetCell();
-        FHE.allowThis(g.exitX);
-        FHE.allowThis(g.exitY);
-        FHE.allow(g.exitX, g.runner);
-        FHE.allow(g.exitY, g.runner);
 
-        g.phase = Phase.RunnerPlace;
+        g.phase = Phase.Playing;
+        g.round = 1;
         g.deadline = uint64(block.timestamp) + TURN_TIMEOUT;
-        emit GameJoined(gameId, g.runner, g.hunter);
+        emit GameJoined(gameId, c[0].player, c[1].player);
     }
 
     /// @notice Cancel a game nobody joined yet and get the stake back.
     function cancelGame(uint256 gameId) external {
         Game storage g = _games[gameId];
         if (g.phase != Phase.Open) revert WrongPhase();
-        if (msg.sender != g.creator) revert NotAPlayer();
-        _finish(gameId, g.creator, EndReason.Cancelled);
+        if (msg.sender != _crews[gameId][0].player) revert NotAPlayer();
+        _finish(gameId, msg.sender, EndReason.Cancelled);
     }
 
-    // ================================================================ runner
+    // ================================================================ play
 
-    /// @notice The Runner secretly chooses a start cell. It must be a street at least
-    /// `MIN_START_DISTANCE` away from both units; an invalid choice silently becomes (0, 0)
-    /// so that nothing about the input leaks through a revert.
-    function placeRunner(uint256 gameId, externalEuint8 encX, externalEuint8 encY, bytes calldata proof) external {
-        Game storage g = _games[gameId];
-        if (g.phase != Phase.RunnerPlace) revert WrongPhase();
-        if (msg.sender != g.runner) revert NotYourTurn();
-
-        euint8 x = FHE.fromExternal(encX, proof);
-        euint8 y = FHE.fromExternal(encY, proof);
-
-        ebool ok = FHE.and(_isStreet(x, y), FHE.ge(_distToPoint(x, y, g.ax[0], g.ay[0]), MIN_START_DISTANCE));
-        ok = FHE.and(ok, FHE.ge(_distToPoint(x, y, g.ax[1], g.ay[1]), MIN_START_DISTANCE));
-        g.rx = FHE.select(ok, x, FHE.asEuint8(0));
-        g.ry = FHE.select(ok, y, FHE.asEuint8(0));
-        g.found = FHE.asEuint8(0);
-
-        _loot(g); // a start on a cache counts (quietly: no alarm before the first round)
-        _pushTrail(gameId, g.rx, g.ry, FHE.asEbool(false), FHE.asEbool(false));
-        _shareRunnerState(g);
-
-        g.round = 1;
-        g.phase = Phase.HunterTurn;
-        g.deadline = uint64(block.timestamp) + TURN_TIMEOUT;
-        emit RunnerPlaced(gameId);
-    }
-
-    /// @notice The Runner's half of the round: move up to `RUNNER_SPEED` cells and optionally fire a
-    /// flare (a fake sighting in a district of your choice). Every input is encrypted, including
-    /// whether a flare was used. This transaction resolves the round: the Hunter's committed orders
-    /// and the Runner's move happen at the same time.
-    function runnerMove(
+    /// @notice Seal this round's orders. Both the target cell and the action are encrypted.
+    /// An illegal move (too far, off the map, into a building) silently becomes "stay": the contract
+    /// never reverts on a secret, so nothing leaks. Landing on a chest opens it.
+    /// @param encX / encY  target cell (up to `SPEED` away, `CARRY_SPEED` while carrying).
+    /// @param encAction  0 none, 1 scan, 2 tackle, 3 decoy.
+    /// @param revealCleartexts / revealProof  KMS public decryption of the last round's outcome
+    /// (see `getPendingHandles`), required by the first order of a round; empty bytes otherwise.
+    function sealOrders(
         uint256 gameId,
         externalEuint8 encX,
         externalEuint8 encY,
-        externalEbool encFlare,
-        externalEuint8 encFlareDistrict,
-        bytes calldata proof
-    ) external {
-        Game storage g = _games[gameId];
-        if (g.phase != Phase.RunnerTurn) revert WrongPhase();
-        if (msg.sender != g.runner) revert NotYourTurn();
-
-        euint8 x = FHE.fromExternal(encX, proof);
-        euint8 y = FHE.fromExternal(encY, proof);
-        ebool flare = FHE.fromExternal(encFlare, proof);
-        euint8 flareDistrict = FHE.and(FHE.fromExternal(encFlareDistrict, proof), 3);
-
-        // 1. Simultaneous movement. Illegal orders mean "stay put" (no revert, nothing leaks).
-        euint8[2] memory nax;
-        euint8[2] memory nay;
-        for (uint256 i = 0; i < 2; i++) {
-            ebool ok = FHE.and(
-                _isStreet(g.ox[i], g.oy[i]),
-                FHE.le(_distToPoint(g.ox[i], g.oy[i], g.ax[i], g.ay[i]), UNIT_SPEED)
-            );
-            nax[i] = FHE.select(ok, g.ox[i], FHE.asEuint8(g.ax[i]));
-            nay[i] = FHE.select(ok, g.oy[i], FHE.asEuint8(g.ay[i]));
-        }
-        euint8 oldX = g.rx;
-        euint8 oldY = g.ry;
-        ebool legal = FHE.and(_isStreet(x, y), FHE.le(_dist(x, y, g.rx, g.ry), RUNNER_SPEED));
-        g.rx = FHE.select(legal, x, g.rx);
-        g.ry = FHE.select(legal, y, g.ry);
-
-        // 2. Capture: a unit ends on the Runner, or a unit and the Runner swap cells.
-        ebool caught = FHE.asEbool(false);
-        for (uint256 i = 0; i < 2; i++) {
-            ebool sameEnd = _samePos(g.rx, g.ry, nax[i], nay[i]);
-            ebool swapped = FHE.and(_onPoint(g.rx, g.ry, g.ax[i], g.ay[i]), _samePos(oldX, oldY, nax[i], nay[i]));
-            caught = FHE.or(caught, FHE.or(sameEnd, swapped));
-        }
-
-        // 3. Loot caches.
-        ebool lootedNow = _loot(g);
-
-        // 4. Outcome: capture beats escape.
-        ebool escaped = FHE.and(_samePos(g.rx, g.ry, g.exitX, g.exitY), FHE.ge(g.found, CACHES_TO_ESCAPE));
-        euint8 status = FHE.select(
-            caught,
-            FHE.asEuint8(STATUS_CAUGHT),
-            FHE.select(escaped, FHE.asEuint8(STATUS_ESCAPED), FHE.asEuint8(STATUS_RUNNING))
-        );
-
-        // 5. Alarm roll (onchain randomness): looting is noisy.
-        euint8 roll = FHE.randEuint8();
-        ebool alarm = FHE.lt(roll, FHE.select(lootedNow, FHE.asEuint8(ALARM_LOOT), FHE.asEuint8(ALARM_QUIET)));
-
-        // 6. Flare: costs FLARE_COST cUSDC; only works if the payment went through.
-        euint64 paid = _collect(g, msg.sender, FHE.select(flare, FHE.asEuint64(FLARE_COST), FHE.asEuint64(0)));
-        ebool flareOn = FHE.and(flare, FHE.eq(paid, FLARE_COST));
-
-        // 7. Public sighting: a flare overrides the real district, and the two are indistinguishable.
-        euint8 realDistrict = FHE.or(FHE.shr(g.rx, 2), FHE.shl(FHE.shr(g.ry, 2), 1));
-        ebool sighted = FHE.or(alarm, flareOn);
-        euint8 district = FHE.select(sighted, FHE.select(flareOn, flareDistrict, realDistrict), FHE.asEuint8(0));
-
-        // 8. The Hunter's scan, from the scanning unit's new cell. Only the Hunter can read it.
-        euint8 sx = FHE.select(g.scanSecond, nax[1], nax[0]);
-        euint8 sy = FHE.select(g.scanSecond, nay[1], nay[0]);
-        ebool inRange = FHE.and(g.scanOn, FHE.le(_dist(g.rx, g.ry, sx, sy), SCAN_RANGE));
-        FHE.allowThis(inRange);
-        FHE.allow(inRange, g.hunter);
-        emit ScanResult(gameId, g.round, FHE.toBytes32(inRange));
-
-        // 9. The round's public outcome.
-        g.pendingSighted = FHE.makePubliclyDecryptable(sighted);
-        g.pendingDistrict = FHE.makePubliclyDecryptable(district);
-        g.pendingStatus = FHE.makePubliclyDecryptable(status);
-        FHE.allowThis(g.pendingSighted);
-        FHE.allowThis(g.pendingDistrict);
-        FHE.allowThis(g.pendingStatus);
-        for (uint256 i = 0; i < 2; i++) {
-            g.pendingAx[i] = FHE.makePubliclyDecryptable(nax[i]);
-            g.pendingAy[i] = FHE.makePubliclyDecryptable(nay[i]);
-            FHE.allowThis(g.pendingAx[i]);
-            FHE.allowThis(g.pendingAy[i]);
-        }
-        g.revealPending = true;
-
-        _pushTrail(gameId, g.rx, g.ry, flareOn, alarm);
-        _shareRunnerState(g);
-
-        g.phase = Phase.HunterTurn;
-        g.deadline = uint64(block.timestamp) + TURN_TIMEOUT;
-        emit RoundResolved(
-            gameId,
-            g.round,
-            FHE.toBytes32(g.pendingSighted),
-            FHE.toBytes32(g.pendingDistrict),
-            FHE.toBytes32(g.pendingStatus)
-        );
-    }
-
-    // ================================================================ hunter
-
-    /// @notice The Hunter's half of the round: commit encrypted orders for both units (each moves up
-    /// to `UNIT_SPEED` cells; an illegal order means the unit holds) and an optional scan around one
-    /// unit for `SCAN_COST` cUSDC. Nothing moves until the Runner commits too.
-    /// @param encX / encY  target cells for unit 0 and unit 1.
-    /// @param encScan  0 = scan from unit 0, 1 = scan from unit 1, anything else = no scan.
-    /// @param revealCleartexts / revealProof  KMS public decryption of the previous round's outcome
-    /// (see `getPendingHandles`). Pass empty bytes in round 1.
-    function hunterMove(
-        uint256 gameId,
-        externalEuint8[2] calldata encX,
-        externalEuint8[2] calldata encY,
-        externalEuint8 encScan,
+        externalEuint8 encAction,
         bytes calldata proof,
         bytes calldata revealCleartexts,
         bytes calldata revealProof
     ) external {
         Game storage g = _games[gameId];
-        if (g.phase != Phase.HunterTurn) revert WrongPhase();
-        if (msg.sender != g.hunter) revert NotYourTurn();
+        if (g.phase != Phase.Playing) revert WrongPhase();
         if (g.revealPending && _applyReveal(gameId, g, revealCleartexts, revealProof)) return;
+        if (block.timestamp > g.deadline) revert DeadlinePassed();
+        uint8 me = _crewOf(gameId, msg.sender);
+        Crew storage crew = _crews[gameId][me];
+        if (crew.sealed_) revert AlreadySealed();
 
-        for (uint256 i = 0; i < 2; i++) {
-            g.ox[i] = FHE.fromExternal(encX[i], proof);
-            g.oy[i] = FHE.fromExternal(encY[i], proof);
-            FHE.allowThis(g.ox[i]);
-            FHE.allowThis(g.oy[i]);
-            FHE.allow(g.ox[i], g.hunter);
-            FHE.allow(g.oy[i], g.hunter);
-        }
+        euint8 x = FHE.fromExternal(encX, proof);
+        euint8 y = FHE.fromExternal(encY, proof);
+        euint8 action = FHE.fromExternal(encAction, proof);
+        _move(gameId, g, me, x, y, action);
 
-        euint8 scan = FHE.fromExternal(encScan, proof);
-        ebool wantScan = FHE.lt(scan, 2);
-        euint64 paid = _collect(g, msg.sender, FHE.select(wantScan, FHE.asEuint64(SCAN_COST), FHE.asEuint64(0)));
-        g.scanOn = FHE.and(wantScan, FHE.eq(paid, SCAN_COST));
-        g.scanSecond = FHE.eq(scan, 1);
-        FHE.allowThis(g.scanOn);
-        FHE.allowThis(g.scanSecond);
-
-        g.phase = Phase.RunnerTurn;
-        g.deadline = uint64(block.timestamp) + TURN_TIMEOUT;
-        emit OrdersCommitted(gameId, g.round);
+        crew.sealed_ = true;
+        emit OrdersSealed(gameId, g.round, me);
+        if (_crews[gameId][1 - me].sealed_) _resolve(gameId, g);
     }
 
-    // ================================================================ reveals & endings
-
-    /// @notice Anyone can publish the KMS-verified outcome of the last round (for example the Runner,
-    /// to claim an escape right away).
+    /// @notice Anyone can publish the KMS-verified outcome of the last round (for example to claim
+    /// an extraction right away).
     function revealRound(uint256 gameId, bytes calldata cleartexts, bytes calldata decryptionProof) external {
         Game storage g = _games[gameId];
-        if (g.phase != Phase.HunterTurn || !g.revealPending) revert NothingToReveal();
+        if (g.phase != Phase.Playing || !g.revealPending) revert NothingToReveal();
         _applyReveal(gameId, g, cleartexts, decryptionProof);
     }
 
-    /// @notice If the player to move lets the deadline pass, the other player wins. A pending round
-    /// outcome must be revealed first, so a captured Runner cannot win on the Hunter's timeout.
-    function claimTimeout(uint256 gameId) external {
+    /// @notice After the deadline, anyone can move the game on: a crew that did not seal its orders
+    /// stays put with no action and gets a strike. `MAX_STRIKES` strikes forfeit the game.
+    function claimTimeout(uint256 gameId, bytes calldata revealCleartexts, bytes calldata revealProof) external {
         Game storage g = _games[gameId];
+        if (g.phase != Phase.Playing) revert WrongPhase();
+        if (g.revealPending && _applyReveal(gameId, g, revealCleartexts, revealProof)) return;
         if (block.timestamp <= g.deadline) revert DeadlineNotReached();
-        if (g.phase == Phase.RunnerPlace || g.phase == Phase.RunnerTurn) {
-            _finish(gameId, g.hunter, EndReason.Timeout);
-        } else if (g.phase == Phase.HunterTurn) {
-            if (g.revealPending) revert RevealFirst();
-            _finish(gameId, g.runner, EndReason.Timeout);
-        } else {
-            revert WrongPhase();
+
+        Crew[2] storage c = _crews[gameId];
+        for (uint8 i = 0; i < 2; i++) {
+            if (c[i].sealed_) continue;
+            c[i].strikes += 1;
+            c[i].action = FHE.asEuint8(ACT_NONE);
+            FHE.allowThis(c[i].action);
+            c[i].sealed_ = true;
+            emit Strike(gameId, g.round, i, c[i].strikes);
         }
+        bool out0 = c[0].strikes >= MAX_STRIKES;
+        bool out1 = c[1].strikes >= MAX_STRIKES;
+        if (out0 && out1) return _finish(gameId, address(0), EndReason.Draw);
+        if (out0) return _finish(gameId, c[1].player, EndReason.Forfeit);
+        if (out1) return _finish(gameId, c[0].player, EndReason.Forfeit);
+        _resolve(gameId, g);
     }
 
     // ================================================================ views
 
     struct GameView {
-        address runner;
-        address hunter;
-        address creator;
+        address crew0;
+        address crew1;
         Phase phase;
         uint8 round;
         uint64 deadline;
-        uint8[2] ax;
-        uint8[2] ay;
+        bool sealed0;
+        bool sealed1;
+        uint8 strikes0;
+        uint8 strikes1;
         bool revealPending;
-        bool lastSighted;
-        uint8 lastDistrict;
-        uint8 lastSightingRound;
+        uint8 lastBeacon;
+        uint8 lastBeaconRound;
         address winner;
         EndReason endReason;
     }
 
     function getGame(uint256 gameId) external view returns (GameView memory v) {
         Game storage g = _games[gameId];
+        Crew[2] storage c = _crews[gameId];
         v = GameView({
-            runner: g.runner,
-            hunter: g.hunter,
-            creator: g.creator,
+            crew0: c[0].player,
+            crew1: c[1].player,
             phase: g.phase,
             round: g.round,
             deadline: g.deadline,
-            ax: g.ax,
-            ay: g.ay,
+            sealed0: c[0].sealed_,
+            sealed1: c[1].sealed_,
+            strikes0: c[0].strikes,
+            strikes1: c[1].strikes,
             revealPending: g.revealPending,
-            lastSighted: g.lastSighted,
-            lastDistrict: g.lastDistrict,
-            lastSightingRound: g.lastSightingRound,
+            lastBeacon: g.lastBeacon,
+            lastBeaconRound: g.lastBeaconRound,
             winner: g.winner,
             endReason: g.endReason
         });
     }
 
-    /// @notice Encrypted handles the Runner can decrypt: position, caches found, hint, exit.
-    function getRunnerHandles(
-        uint256 gameId
-    ) external view returns (bytes32 x, bytes32 y, bytes32 found, bytes32 hint, bytes32 exitX, bytes32 exitY) {
-        Game storage g = _games[gameId];
-        return (
-            FHE.toBytes32(g.rx),
-            FHE.toBytes32(g.ry),
-            FHE.toBytes32(g.found),
-            FHE.toBytes32(g.hint),
-            FHE.toBytes32(g.exitX),
-            FHE.toBytes32(g.exitY)
-        );
-    }
-
-    /// @notice The last round's outcome handles, in the order `revealRound` expects:
-    /// sighted, district, status, unit0 x, unit0 y, unit1 x, unit1 y.
-    function getPendingHandles(uint256 gameId) external view returns (bytes32[] memory handles) {
-        Game storage g = _games[gameId];
-        handles = new bytes32[](7);
-        handles[0] = FHE.toBytes32(g.pendingSighted);
-        handles[1] = FHE.toBytes32(g.pendingDistrict);
-        handles[2] = FHE.toBytes32(g.pendingStatus);
-        handles[3] = FHE.toBytes32(g.pendingAx[0]);
-        handles[4] = FHE.toBytes32(g.pendingAy[0]);
-        handles[5] = FHE.toBytes32(g.pendingAx[1]);
-        handles[6] = FHE.toBytes32(g.pendingAy[1]);
-    }
-
-    /// @notice The Hunter's committed orders for the current round (decryptable by the Hunter only).
-    function getOrderHandles(uint256 gameId) external view returns (bytes32[4] memory handles) {
-        Game storage g = _games[gameId];
-        handles = [
-            FHE.toBytes32(g.ox[0]),
-            FHE.toBytes32(g.oy[0]),
-            FHE.toBytes32(g.ox[1]),
-            FHE.toBytes32(g.oy[1])
+    /// @notice A crew's private report, in this order: x, y, carrying, seeX, seeY, seeCarrying,
+    /// scan, chest, tackle, myRoll, theirRoll, decoys. Only that crew can decrypt it.
+    function getReportHandles(uint256 gameId, uint8 crew) external view returns (bytes32[12] memory h) {
+        Report storage r = _reports[gameId][crew];
+        h = [
+            FHE.toBytes32(r.x),
+            FHE.toBytes32(r.y),
+            FHE.toBytes32(r.carrying),
+            FHE.toBytes32(r.seeX),
+            FHE.toBytes32(r.seeY),
+            FHE.toBytes32(r.seeCarrying),
+            FHE.toBytes32(r.scan),
+            FHE.toBytes32(r.chest),
+            FHE.toBytes32(r.tackle),
+            FHE.toBytes32(r.myRoll),
+            FHE.toBytes32(r.theirRoll),
+            FHE.toBytes32(r.decoys)
         ];
     }
 
+    /// @notice The last round's public outcome handles, in the order `revealRound` expects: status, beacon.
+    function getPendingHandles(uint256 gameId) external view returns (bytes32[] memory handles) {
+        Game storage g = _games[gameId];
+        handles = new bytes32[](2);
+        handles[0] = FHE.toBytes32(g.pendingStatus);
+        handles[1] = FHE.toBytes32(g.pendingBeacon);
+    }
+
     /// @notice Everything that was hidden, in replay order. Publicly decryptable once the game is over.
+    /// trails: per crew, entry 0 is the hideout and entry r is the end of round r.
     function getReplayHandles(
         uint256 gameId
     )
         external
         view
         returns (
-            bytes32[] memory trailX,
-            bytes32[] memory trailY,
-            bytes32[] memory flares,
-            bytes32[] memory alarms,
-            bytes32[3] memory cacheX,
-            bytes32[3] memory cacheY,
-            bytes32 exitX,
-            bytes32 exitY
+            bytes32[] memory x0,
+            bytes32[] memory y0,
+            bytes32[] memory a0,
+            bytes32[] memory x1,
+            bytes32[] memory y1,
+            bytes32[] memory a1,
+            bytes32[] memory rolls0,
+            bytes32[] memory rolls1,
+            bytes32[] memory holders,
+            bytes32 realChest
         )
     {
-        Game storage g = _games[gameId];
-        uint256 n = _trailX[gameId].length;
-        trailX = new bytes32[](n);
-        trailY = new bytes32[](n);
-        flares = new bytes32[](n);
-        alarms = new bytes32[](n);
+        (x0, y0, a0) = _trailHandles(gameId, 0);
+        (x1, y1, a1) = _trailHandles(gameId, 1);
+        uint256 n = _rolls0[gameId].length;
+        rolls0 = new bytes32[](n);
+        rolls1 = new bytes32[](n);
+        holders = new bytes32[](n);
         for (uint256 i = 0; i < n; i++) {
-            trailX[i] = FHE.toBytes32(_trailX[gameId][i]);
-            trailY[i] = FHE.toBytes32(_trailY[gameId][i]);
-            flares[i] = FHE.toBytes32(_trailFlare[gameId][i]);
-            alarms[i] = FHE.toBytes32(_trailAlarm[gameId][i]);
+            rolls0[i] = FHE.toBytes32(_rolls0[gameId][i]);
+            rolls1[i] = FHE.toBytes32(_rolls1[gameId][i]);
+            holders[i] = FHE.toBytes32(_holders[gameId][i]);
         }
-        for (uint256 i = 0; i < CACHES; i++) {
-            cacheX[i] = FHE.toBytes32(g.cx[i]);
-            cacheY[i] = FHE.toBytes32(g.cy[i]);
-        }
-        exitX = FHE.toBytes32(g.exitX);
-        exitY = FHE.toBytes32(g.exitY);
+        realChest = FHE.toBytes32(_games[gameId].realChest);
     }
 
     /// @notice Check a replay's cleartexts against the KMS signatures without sending a transaction.
@@ -540,12 +403,160 @@ contract Lantern is ZamaEthereumConfig {
         return FHE.isPublicDecryptionResultValid(handles, cleartexts, decryptionProof);
     }
 
-    /// @notice Encrypted pot handle (readable by this contract only; the amount is not public).
-    function potHandle(uint256 gameId) external view returns (bytes32) {
-        return FHE.toBytes32(_games[gameId].pot);
+    /// @notice Crew hideouts.
+    function home(uint8 crew) public pure returns (uint8 x, uint8 y) {
+        return crew == 0 ? (0, 6) : (6, 0);
     }
 
-    // ================================================================ internals
+    /// @notice Chest cells, around the central vault at (3, 3).
+    function chest(uint8 i) public pure returns (uint8 x, uint8 y) {
+        x = (i & 1) == 0 ? 2 : 4;
+        y = (i & 2) == 0 ? 2 : 4;
+    }
+
+    // ================================================================ internals: a round
+
+    /// @dev Apply one crew's sealed move, open a chest it lands on, and plant a decoy if asked.
+    function _move(uint256 gameId, Game storage g, uint8 me, euint8 x, euint8 y, euint8 action) internal {
+        Report storage r = _reports[gameId][me];
+        Crew storage crew = _crews[gameId][me];
+        euint8 mine = FHE.asEuint8(me + 1);
+        ebool carrying = FHE.eq(g.holder, mine);
+
+        euint8 speed = FHE.select(carrying, FHE.asEuint8(CARRY_SPEED), FHE.asEuint8(SPEED));
+        ebool legal = FHE.and(_isStreet(x, y), FHE.le(_dist(x, y, r.x, r.y), speed));
+        r.x = FHE.select(legal, x, r.x);
+        r.y = FHE.select(legal, y, r.y);
+
+        // Open a chest on the new cell. Only the real one, still sealed, gives the treasure.
+        ebool onChest = FHE.asEbool(false);
+        ebool takes = FHE.asEbool(false);
+        ebool vaultSealed = FHE.eq(g.holder, IN_VAULT);
+        for (uint8 i = 0; i < CHESTS; i++) {
+            (uint8 cx, uint8 cy) = chest(i);
+            ebool here = _onPoint(r.x, r.y, cx, cy);
+            onChest = FHE.or(onChest, here);
+            takes = FHE.or(takes, FHE.and(here, FHE.eq(g.realChest, i)));
+        }
+        takes = FHE.and(takes, vaultSealed);
+        g.holder = FHE.select(takes, mine, g.holder);
+        FHE.allowThis(g.holder);
+        r.chest = FHE.select(takes, FHE.asEuint8(2), FHE.select(onChest, FHE.asEuint8(1), FHE.asEuint8(0)));
+
+        // Decoy: plant a false signal in the current district for a few rounds.
+        ebool decoy = FHE.and(FHE.eq(action, ACT_DECOY), FHE.gt(r.decoys, 0));
+        r.decoys = FHE.sub(r.decoys, FHE.asEuint8(decoy));
+        crew.decoyDistrict = FHE.select(decoy, _district(r.x, r.y), crew.decoyDistrict);
+        crew.decoyTtl = FHE.select(decoy, FHE.asEuint8(DECOY_ROUNDS), crew.decoyTtl);
+        FHE.allowThis(crew.decoyDistrict);
+        FHE.allowThis(crew.decoyTtl);
+
+        crew.action = action;
+        FHE.allowThis(action);
+        _shareReport(gameId, me);
+    }
+
+    /// @dev Both crews have moved: settle tackles, scans, sightings, the beacon and extraction.
+    function _resolve(uint256 gameId, Game storage g) internal {
+        Report storage r0 = _reports[gameId][0];
+        Report storage r1 = _reports[gameId][1];
+        Crew[2] storage c = _crews[gameId];
+
+        // 1. Tackle: if either crew tackles while the two are within 1 cell, both roll a d6
+        //    (onchain randomness) and the higher roll wins, ties go to nobody. Only a crew that
+        //    tackled can win. The winner takes the treasure from a carrier, or sends a non-carrier
+        //    back to their hideout.
+        ebool t0 = FHE.eq(c[0].action, ACT_TACKLE);
+        ebool t1 = FHE.eq(c[1].action, ACT_TACKLE);
+        ebool contest = FHE.and(FHE.or(t0, t1), FHE.le(_dist(r0.x, r0.y, r1.x, r1.y), 1));
+        euint8 roll0 = FHE.select(contest, _d6(), FHE.asEuint8(0));
+        euint8 roll1 = FHE.select(contest, _d6(), FHE.asEuint8(0));
+        ebool win0 = FHE.and(FHE.and(contest, t0), FHE.gt(roll0, roll1));
+        ebool win1 = FHE.and(FHE.and(contest, t1), FHE.gt(roll1, roll0));
+        _settleTackle(gameId, g, win0, 1);
+        _settleTackle(gameId, g, win1, 0);
+        r0.tackle = FHE.select(win0, FHE.asEuint8(1), FHE.select(win1, FHE.asEuint8(2), FHE.asEuint8(0)));
+        r1.tackle = FHE.select(win1, FHE.asEuint8(1), FHE.select(win0, FHE.asEuint8(2), FHE.asEuint8(0)));
+        r0.myRoll = roll0;
+        r0.theirRoll = roll1;
+        r1.myRoll = roll1;
+        r1.theirRoll = roll0;
+
+        // 2. Who carries the treasure now, and what each crew can see.
+        r0.carrying = FHE.eq(g.holder, 1);
+        r1.carrying = FHE.eq(g.holder, 2);
+        euint8[2] memory signal; // the district each crew appears in (a live decoy fakes it)
+        for (uint8 i = 0; i < 2; i++) {
+            Report storage me = _reports[gameId][i];
+            signal[i] = FHE.select(FHE.gt(c[i].decoyTtl, 0), c[i].decoyDistrict, _district(me.x, me.y));
+        }
+        ebool visible = FHE.le(_dist(r0.x, r0.y, r1.x, r1.y), SIGHT);
+        _see(r0, r1, visible, c[0].action, signal[1]);
+        _see(r1, r0, visible, c[1].action, signal[0]);
+
+        // 3. Extraction: the carrier standing on their own hideout wins.
+        (uint8 h0x, uint8 h0y) = home(0);
+        (uint8 h1x, uint8 h1y) = home(1);
+        ebool out0 = FHE.and(r0.carrying, _onPoint(r0.x, r0.y, h0x, h0y));
+        ebool out1 = FHE.and(r1.carrying, _onPoint(r1.x, r1.y, h1x, h1y));
+        euint8 otherwise = FHE.asEuint8(g.round >= MAX_ROUNDS ? STATUS_DRAW : STATUS_RUNNING);
+        euint8 status = FHE.select(out0, FHE.asEuint8(1), FHE.select(out1, FHE.asEuint8(2), otherwise));
+
+        // 4. Beacon, every second round: the district the treasure appears in (5 if still in the vault).
+        euint8 beacon = FHE.asEuint8(0);
+        if (g.round % 2 == 0) {
+            beacon = FHE.select(
+                FHE.eq(g.holder, IN_VAULT),
+                FHE.asEuint8(5),
+                FHE.add(FHE.select(FHE.eq(g.holder, 1), signal[0], signal[1]), 1)
+            );
+        }
+
+        // 5. Decoys burn down; history for the replay; reports to their owners.
+        for (uint8 i = 0; i < 2; i++) {
+            c[i].decoyTtl = FHE.select(FHE.gt(c[i].decoyTtl, 0), FHE.sub(c[i].decoyTtl, 1), c[i].decoyTtl);
+            FHE.allowThis(c[i].decoyTtl);
+            Report storage me = _reports[gameId][i];
+            _trailX[gameId][i].push(me.x);
+            _trailY[gameId][i].push(me.y);
+            _trailAction[gameId][i].push(c[i].action);
+            _shareReport(gameId, i);
+            c[i].sealed_ = false;
+        }
+        FHE.allowThis(roll0);
+        FHE.allowThis(roll1);
+        _rolls0[gameId].push(roll0);
+        _rolls1[gameId].push(roll1);
+        _holders[gameId].push(g.holder);
+
+        g.pendingStatus = FHE.makePubliclyDecryptable(status);
+        g.pendingBeacon = FHE.makePubliclyDecryptable(beacon);
+        FHE.allowThis(g.pendingStatus);
+        FHE.allowThis(g.pendingBeacon);
+        g.revealPending = true;
+        g.deadline = uint64(block.timestamp) + TURN_TIMEOUT;
+        emit RoundResolved(gameId, g.round, FHE.toBytes32(status), FHE.toBytes32(beacon));
+    }
+
+    /// @dev `winner` won a tackle against crew `loser`: take the treasure, or send the loser home.
+    function _settleTackle(uint256 gameId, Game storage g, ebool won, uint8 loser) internal {
+        ebool loserCarries = FHE.eq(g.holder, loser + 1);
+        g.holder = FHE.select(FHE.and(won, loserCarries), FHE.asEuint8(2 - loser), g.holder);
+        FHE.allowThis(g.holder);
+        ebool sendHome = FHE.and(won, FHE.not(loserCarries));
+        Report storage r = _reports[gameId][loser];
+        (uint8 hx, uint8 hy) = home(loser);
+        r.x = FHE.select(sendHome, FHE.asEuint8(hx), r.x);
+        r.y = FHE.select(sendHome, FHE.asEuint8(hy), r.y);
+    }
+
+    /// @dev Fill `me`'s view of `them`: exact cell when in sight, and a scan reading if asked.
+    function _see(Report storage me, Report storage them, ebool visible, euint8 action, euint8 theirSignal) internal {
+        me.seeX = FHE.select(visible, them.x, FHE.asEuint8(UNSEEN));
+        me.seeY = FHE.select(visible, them.y, FHE.asEuint8(UNSEEN));
+        me.seeCarrying = FHE.and(visible, them.carrying);
+        me.scan = FHE.select(FHE.eq(action, ACT_SCAN), FHE.add(theirSignal, 1), FHE.asEuint8(0));
+    }
 
     function _applyReveal(
         uint256 gameId,
@@ -553,40 +564,25 @@ contract Lantern is ZamaEthereumConfig {
         bytes calldata cleartexts,
         bytes calldata decryptionProof
     ) internal returns (bool ended) {
-        bytes32[] memory handles = new bytes32[](7);
-        handles[0] = FHE.toBytes32(g.pendingSighted);
-        handles[1] = FHE.toBytes32(g.pendingDistrict);
-        handles[2] = FHE.toBytes32(g.pendingStatus);
-        handles[3] = FHE.toBytes32(g.pendingAx[0]);
-        handles[4] = FHE.toBytes32(g.pendingAy[0]);
-        handles[5] = FHE.toBytes32(g.pendingAx[1]);
-        handles[6] = FHE.toBytes32(g.pendingAy[1]);
+        bytes32[] memory handles = new bytes32[](2);
+        handles[0] = FHE.toBytes32(g.pendingStatus);
+        handles[1] = FHE.toBytes32(g.pendingBeacon);
         FHE.checkSignatures(handles, cleartexts, decryptionProof);
-        (bool sighted, uint8 district, uint8 status, uint8 ax0, uint8 ay0, uint8 ax1, uint8 ay1) = abi.decode(
-            cleartexts,
-            (bool, uint8, uint8, uint8, uint8, uint8, uint8)
-        );
+        (uint8 status, uint8 beacon) = abi.decode(cleartexts, (uint8, uint8));
         g.revealPending = false;
-        g.ax = [ax0, ax1];
-        g.ay = [ay0, ay1];
-        g.lastSighted = sighted;
-        if (sighted) {
-            g.lastDistrict = district;
-            g.lastSightingRound = g.round;
+        if (beacon != 0) {
+            g.lastBeacon = beacon;
+            g.lastBeaconRound = g.round;
         }
-        emit RoundRevealed(gameId, g.round, sighted, district, g.ax, g.ay);
+        emit RoundRevealed(gameId, g.round, status, beacon);
 
-        if (status == STATUS_CAUGHT) {
-            _finish(gameId, g.hunter, EndReason.Caught);
+        Crew[2] storage c = _crews[gameId];
+        if (status == 1 || status == 2) {
+            _finish(gameId, c[status - 1].player, EndReason.Extracted);
             return true;
         }
-        if (status == STATUS_ESCAPED) {
-            _finish(gameId, g.runner, EndReason.Escaped);
-            return true;
-        }
-        if (g.round >= MAX_ROUNDS) {
-            // The city is locked down: the Runner ran out of time.
-            _finish(gameId, g.hunter, EndReason.OutOfTime);
+        if (status == STATUS_DRAW) {
+            _finish(gameId, address(0), EndReason.Draw);
             return true;
         }
         g.round += 1;
@@ -595,101 +591,106 @@ contract Lantern is ZamaEthereumConfig {
 
     function _finish(uint256 gameId, address winner, EndReason reason) internal {
         Game storage g = _games[gameId];
+        Crew[2] storage c = _crews[gameId];
         g.phase = Phase.Finished;
         g.winner = winner;
         g.endReason = reason;
         g.revealPending = false;
 
-        // Pay the whole encrypted pot to the winner.
-        FHE.allowTransient(g.pot, address(token));
-        token.confidentialTransfer(winner, g.pot);
+        if (winner != address(0)) {
+            // The winner takes the whole encrypted pot.
+            FHE.allowTransient(g.pot, address(token));
+            token.confidentialTransfer(winner, g.pot);
+        } else {
+            // A draw refunds what each crew actually staked.
+            for (uint8 i = 0; i < 2; i++) {
+                FHE.allowTransient(c[i].staked, address(token));
+                token.confidentialTransfer(c[i].player, c[i].staked);
+            }
+        }
 
         // Lift the fog: every hidden value becomes publicly decryptable for the replay.
-        if (reason != EndReason.Cancelled && g.runner != address(0) && g.hunter != address(0)) {
-            uint256 n = _trailX[gameId].length;
-            for (uint256 i = 0; i < n; i++) {
-                FHE.makePubliclyDecryptable(_trailX[gameId][i]);
-                FHE.makePubliclyDecryptable(_trailY[gameId][i]);
-                FHE.makePubliclyDecryptable(_trailFlare[gameId][i]);
-                FHE.makePubliclyDecryptable(_trailAlarm[gameId][i]);
-            }
-            for (uint256 i = 0; i < CACHES; i++) {
-                FHE.makePubliclyDecryptable(g.cx[i]);
-                FHE.makePubliclyDecryptable(g.cy[i]);
-            }
-            FHE.makePubliclyDecryptable(g.exitX);
-            FHE.makePubliclyDecryptable(g.exitY);
-        }
         emit GameFinished(gameId, winner, reason);
+        if (reason == EndReason.Cancelled) return;
+        for (uint8 i = 0; i < 2; i++) {
+            uint256 n = _trailX[gameId][i].length;
+            for (uint256 k = 0; k < n; k++) {
+                FHE.makePubliclyDecryptable(_trailX[gameId][i][k]);
+                FHE.makePubliclyDecryptable(_trailY[gameId][i][k]);
+                FHE.makePubliclyDecryptable(_trailAction[gameId][i][k]);
+            }
+        }
+        uint256 rounds = _rolls0[gameId].length;
+        for (uint256 k = 0; k < rounds; k++) {
+            FHE.makePubliclyDecryptable(_rolls0[gameId][k]);
+            FHE.makePubliclyDecryptable(_rolls1[gameId][k]);
+            FHE.makePubliclyDecryptable(_holders[gameId][k]);
+        }
+        FHE.makePubliclyDecryptable(g.realChest);
     }
 
-    /// @dev Pull `amount` OIL from `from` into the pot. Returns what was actually transferred
+    // ================================================================ internals: helpers
+
+    /// @dev Pull `STAKE` cUSDC from `from` into the pot. Returns what was actually transferred
     /// (ERC-7984 transfers 0 instead of reverting when the balance is too low).
-    function _collect(Game storage g, address from, euint64 amount) internal returns (euint64 paid) {
+    function _collect(Game storage g, address from) internal returns (euint64 paid) {
+        euint64 amount = FHE.asEuint64(STAKE);
         FHE.allowTransient(amount, address(token));
         paid = token.confidentialTransferFrom(from, address(this), amount);
+        FHE.allowThis(paid);
         g.pot = FHE.add(g.pot, paid);
         FHE.allowThis(g.pot);
     }
 
-    function _pushTrail(uint256 gameId, euint8 x, euint8 y, ebool flare, ebool alarm) internal {
-        FHE.allowThis(flare);
-        FHE.allowThis(alarm);
-        _trailX[gameId].push(x);
-        _trailY[gameId].push(y);
-        _trailFlare[gameId].push(flare);
-        _trailAlarm[gameId].push(alarm);
-    }
-
-    function _shareRunnerState(Game storage g) internal {
-        FHE.allowThis(g.rx);
-        FHE.allowThis(g.ry);
-        FHE.allowThis(g.found);
-        FHE.allowThis(g.hint);
-        FHE.allow(g.rx, g.runner);
-        FHE.allow(g.ry, g.runner);
-        FHE.allow(g.found, g.runner);
-        FHE.allow(g.hint, g.runner);
-    }
-
-    /// @dev Loot any unlooted cache on the Runner's cell, then refresh the hint.
-    function _loot(Game storage g) internal returns (ebool lootedNow) {
-        lootedNow = FHE.asEbool(false);
-        for (uint256 i = 0; i < CACHES; i++) {
-            ebool hit = FHE.and(_samePos(g.rx, g.ry, g.cx[i], g.cy[i]), FHE.not(g.looted[i]));
-            g.looted[i] = FHE.or(g.looted[i], hit);
-            g.found = FHE.add(g.found, FHE.asEuint8(hit));
-            lootedNow = FHE.or(lootedNow, hit);
-            FHE.allowThis(g.looted[i]);
+    function _shareReport(uint256 gameId, uint8 i) internal {
+        Report storage r = _reports[gameId][i];
+        address p = _crews[gameId][i].player;
+        euint8[10] memory u = [r.x, r.y, r.seeX, r.seeY, r.scan, r.chest, r.tackle, r.myRoll, r.theirRoll, r.decoys];
+        for (uint256 k = 0; k < u.length; k++) {
+            FHE.allowThis(u[k]);
+            FHE.allow(u[k], p);
         }
-        _updateHint(g);
+        FHE.allowThis(r.carrying);
+        FHE.allow(r.carrying, p);
+        FHE.allowThis(r.seeCarrying);
+        FHE.allow(r.seeCarrying, p);
     }
 
-    /// @dev Hint = Chebyshev distance to the nearest cache that has not been looted (15 if none).
-    function _updateHint(Game storage g) internal {
-        euint8 best = FHE.asEuint8(15);
-        for (uint256 i = 0; i < CACHES; i++) {
-            euint8 d = FHE.select(g.looted[i], FHE.asEuint8(15), _dist(g.rx, g.ry, g.cx[i], g.cy[i]));
-            best = FHE.min(best, d);
+    function _trailHandles(
+        uint256 gameId,
+        uint8 i
+    ) internal view returns (bytes32[] memory xs, bytes32[] memory ys, bytes32[] memory acts) {
+        uint256 n = _trailX[gameId][i].length;
+        xs = new bytes32[](n);
+        ys = new bytes32[](n);
+        acts = new bytes32[](n);
+        for (uint256 k = 0; k < n; k++) {
+            xs[k] = FHE.toBytes32(_trailX[gameId][i][k]);
+            ys[k] = FHE.toBytes32(_trailY[gameId][i][k]);
+            acts[k] = FHE.toBytes32(_trailAction[gameId][i][k]);
         }
-        g.hint = best;
     }
 
-    /// @dev Uniform x, y in [0, 8); a building cell (both odd) is shifted one row up onto a street,
-    /// and a cell on police HQ (an agent start) is mirrored 4 columns away so it is never camped
-    /// from turn one. Both fixes preserve parity, so the result is always a street.
-    function _randomStreetCell() internal returns (euint8 x, euint8 y) {
-        x = FHE.randEuint8(SIZE);
-        y = FHE.randEuint8(SIZE);
-        ebool building = FHE.eq(FHE.and(FHE.and(x, y), FHE.asEuint8(1)), FHE.asEuint8(1));
-        y = FHE.select(building, FHE.sub(y, 1), y);
-        ebool onHQ = FHE.or(_onPoint(x, y, 3, 4), _onPoint(x, y, 4, 3));
-        x = FHE.select(onHQ, FHE.xor(x, 4), x);
+    function _crewOf(uint256 gameId, address who) internal view returns (uint8) {
+        Crew[2] storage c = _crews[gameId];
+        if (who == c[0].player) return 0;
+        if (who == c[1].player) return 1;
+        revert NotAPlayer();
     }
 
-    /// @dev In bounds and not a building. Bounds: x | y < 8 iff both < 8.
+    /// @dev A fair d6 from onchain randomness: 1..6.
+    function _d6() internal returns (euint8) {
+        return FHE.add(FHE.rem(FHE.randEuint8(), 6), 1);
+    }
+
+    /// @dev District: west/east by x >= 4, north/south by y >= 4 (x >> 2 is 1 exactly for 4..6).
+    function _district(euint8 x, euint8 y) internal returns (euint8) {
+        return FHE.or(FHE.shr(x, 2), FHE.shl(FHE.shr(y, 2), 1));
+    }
+
+    /// @dev In bounds and not a building.
     function _isStreet(euint8 x, euint8 y) internal returns (ebool) {
-        ebool inBounds = FHE.lt(FHE.or(x, y), SIZE);
+        ebool inBounds = FHE.lt(FHE.max(x, y), SIZE);
         ebool building = FHE.eq(FHE.and(FHE.and(x, y), FHE.asEuint8(1)), FHE.asEuint8(1));
         return FHE.and(inBounds, FHE.not(building));
     }
@@ -700,27 +701,7 @@ contract Lantern is ZamaEthereumConfig {
         return FHE.max(dx, dy);
     }
 
-    function _distToPoint(euint8 x, euint8 y, uint8 px, uint8 py) internal returns (euint8) {
-        euint8 dx = FHE.sub(FHE.max(x, px), FHE.min(x, px));
-        euint8 dy = FHE.sub(FHE.max(y, py), FHE.min(y, py));
-        return FHE.max(dx, dy);
-    }
-
-    function _samePos(euint8 x1, euint8 y1, euint8 x2, euint8 y2) internal returns (ebool) {
-        return FHE.and(FHE.eq(x1, x2), FHE.eq(y1, y2));
-    }
-
     function _onPoint(euint8 x, euint8 y, uint8 px, uint8 py) internal returns (ebool) {
         return FHE.and(FHE.eq(x, px), FHE.eq(y, py));
-    }
-
-    function _isStreetPlain(uint8 x, uint8 y) internal pure returns (bool) {
-        return x < SIZE && y < SIZE && !((x & y & 1) == 1);
-    }
-
-    function _distPlain(uint8 x1, uint8 y1, uint8 x2, uint8 y2) internal pure returns (uint8) {
-        uint8 dx = x1 > x2 ? x1 - x2 : x2 - x1;
-        uint8 dy = y1 > y2 ? y1 - y2 : y2 - y1;
-        return dx > dy ? dx : dy;
     }
 }
