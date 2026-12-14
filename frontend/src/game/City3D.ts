@@ -1422,9 +1422,9 @@ export class City3D {
   // ================================================================ effects
 
   /** A radar pulse sweeping out from `at`, then the scanned district lights up. */
-  fxScan(at: Pos, district: number | null) {
-    this.ring(cellCenter(at), 0x2f6bff, 60, 1.8);
-    if (district !== null) setTimeout(() => this.flashDistrict(district, 0x2f6bff), 700);
+  /** Scan: a radar pulse that stops at the rival's distance (about 10 world units per step). */
+  fxScan(at: Pos, steps: number | null) {
+    this.ring(cellCenter(at), 0x2f6bff, steps === null ? 60 : Math.max(6, steps * 10 + 3), 1.8);
   }
 
   /** The treasure beacon: a column of gold light and the helicopter's searchlight. */

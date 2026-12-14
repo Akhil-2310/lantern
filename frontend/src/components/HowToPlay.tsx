@@ -29,7 +29,7 @@ const RULES: { icon: string; title: string; text: string }[] = [
   {
     icon: "💥",
     title: "Tackle, scan, decoy",
-    text: `Tackle: if your rival ends within 1 step, both roll a d6 onchain. Win and you steal the treasure, or send them back to camp. Scan: privately learn your rival's district. Decoy (${DECOYS} per game): fake your district on scans and the beacon for 3 rounds.`,
+    text: `Tackle: if your rival ends within 1 step, both roll a d6 onchain. Win and you steal the treasure, or send them back to camp. Scan: privately learn exactly how many steps away your rival is. Decoy (${DECOYS} per game): leave a fake trace where you stand; for 3 rounds scans and the beacon point to it instead of you.`,
   },
   {
     icon: "🌫",

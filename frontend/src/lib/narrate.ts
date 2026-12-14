@@ -33,7 +33,7 @@ export function narrate(opts: {
   }
   if (action === Act.Scan && mine.scan) {
     fx?.scan(mine.pos, mine.scan - 1);
-    items.push({ round: r, icon: "📡", text: `Scan says ${rival} is in ${DISTRICTS[mine.scan - 1].name}.`, tone: "info" });
+    items.push({ round: r, icon: "📡", text: `Scan: ${rival} is ${mine.scan - 1} step${mine.scan - 1 === 1 ? "" : "s"} away.`, tone: "info" });
   }
   if (action === Act.Decoy && prev && mine.decoys < prev.decoys) {
     fx?.decoy(mine.pos, me);

@@ -73,7 +73,7 @@ export function Landing({ onPlay, onPractice, onRules }: Props) {
           <Tile icon="🏮" title="The treasure's spot" text="Buried by onchain randomness. Each crew privately learns only its own distance to it. If the spot were public, the hunt would be a footrace." />
           <Tile icon="🔒" title="Sealed orders" text="Moves and actions stay encrypted. Sealing second gives no advantage, because nobody can see what was played." />
           <Tile icon="🎲" title="Tackle dice" text="Rolled with FHE randomness inside the contract. Only the two crews see them, and the replay proves every roll." />
-          <Tile icon="🎭" title="Decoys & scans" text="A decoy fakes your district on scans and the beacon, and reads exactly like the truth. That bluff only works with FHE." />
+          <Tile icon="🎭" title="Decoys & scans" text="A scan tells you exactly how far your rival is. A decoy leaves a fake trace that scans and the beacon point to, and it reads exactly like the truth. That bluff only works with FHE." />
           <Tile icon="🧾" title="Stakes" text="Paid in Zama's confidential cUSDC (ERC-7984). Balances and the pot stay hidden." />
         </div>
       </section>

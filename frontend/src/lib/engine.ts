@@ -48,7 +48,7 @@ export type Sim = {
   holder: 0 | 1 | 2;
   treasure: Pos;
   decoys: [number, number];
-  decoyDistrict: [number, number];
+  decoyAt: [Pos, Pos];
   decoyTtl: [number, number];
   chest: [number, number];
   actions: [ActId, ActId];
@@ -63,7 +63,7 @@ export function newSim(treasure: Pos = SPOTS[Math.floor(Math.random() * SPOTS.le
     holder: 0,
     treasure,
     decoys: [DECOYS, DECOYS],
-    decoyDistrict: [0, 0],
+    decoyAt: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
     decoyTtl: [0, 0],
     chest: [0, 0],
     actions: [Act.None, Act.None],
@@ -85,7 +85,7 @@ function move(s: Sim, me: Crew, to: Pos, action: ActId) {
   s.chest[me] = takes ? 2 : onSpot ? 1 : 0;
   if (action === Act.Decoy && s.decoys[me] > 0) {
     s.decoys[me] -= 1;
-    s.decoyDistrict[me] = districtOf(s.pos[me]);
+    s.decoyAt[me] = { ...s.pos[me] };
     s.decoyTtl[me] = DECOY_ROUNDS;
   }
   s.actions[me] = action;
@@ -107,7 +107,9 @@ export function playRound(s: Sim, orders: [{ to: Pos; action: ActId }, { to: Pos
     else s.pos[loser] = { ...HOME[loser] };
   }
 
-  const signal = [0, 1].map((i) => (s.decoyTtl[i] > 0 ? s.decoyDistrict[i] : districtOf(s.pos[i])));
+  // Where each crew appears to scans and the beacon: its decoy's cell while one is live.
+  const seemsAt = [0, 1].map((i) => (s.decoyTtl[i] > 0 ? s.decoyAt[i] : s.pos[i]));
+  const signal = seemsAt.map(districtOf);
   const visible = dist(s.pos[0], s.pos[1]) <= SIGHT;
   const reports = ([0, 1] as Crew[]).map((me): Report => {
     const them = (1 - me) as Crew;
@@ -116,7 +118,7 @@ export function playRound(s: Sim, orders: [{ to: Pos; action: ActId }, { to: Pos
       carrying: s.holder === me + 1,
       see: visible ? { ...s.pos[them] } : null,
       seeCarrying: visible && s.holder === them + 1,
-      scan: s.actions[me] === Act.Scan ? signal[them] + 1 : 0,
+      scan: s.actions[me] === Act.Scan ? dist(s.pos[me], seemsAt[them]) + 1 : 0,
       chest: s.chest[me],
       tackle: win[me] ? 1 : win[them] ? 2 : 0,
       myRoll: rolls[me],

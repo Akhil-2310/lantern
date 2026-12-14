@@ -30,9 +30,9 @@ transparent chain: with public state there is no fog, no bluff and no hidden tre
 **Actions** (one per round, encrypted like the move, so your rival never knows which you played):
 
 - **Sneak:** just move.
-- **Scan:** privately learn your rival's district.
+- **Scan:** privately learn exactly how many steps away your rival is.
 - **Tackle:** if your rival ends within 1 cell, both roll a d6 with onchain randomness. A strictly higher tackler roll wins: steal the treasure, or send a non-carrier back to their camp.
-- **Decoy** (2 per game): for 3 rounds, scans and the beacon report a fake district for you.
+- **Decoy** (2 per game): leave a fake trace on your cell; for 3 rounds scans measure the distance to it and the beacon points to its district.
 
 **Keyboard:** WASD or arrow keys steer your move (Q E Z C for diagonals), 1–4 pick the action, Enter seals, Space stays put, Esc clears the plan.
 
@@ -72,7 +72,7 @@ frontend (React + Three.js)         Zama relayer SDK (WASM)          Sepolia
                                                                         cUSDC (ERC-7984) + LanternFaucet
 ```
 
-- [`contracts/Lantern.sol`](contracts/Lantern.sol): the game. One `sealOrders` transaction per crew per round; the second seal resolves the round. The heaviest round uses about 10.2M of the 20M HCU per-transaction budget.
+- [`contracts/Lantern.sol`](contracts/Lantern.sol): the game. One `sealOrders` transaction per crew per round; the second seal resolves the round. The heaviest round uses about 11.8M of the 20M HCU per-transaction budget.
 - [`contracts/LanternFaucet.sol`](contracts/LanternFaucet.sol): mints test USDC and wraps it into confidential cUSDC for the caller, once every 12 hours.
 - [`frontend/src/game/City3D.ts`](frontend/src/game/City3D.ts): the procedural 3D forest (no asset files).
 - [`frontend/src/lib/engine.ts`](frontend/src/lib/engine.ts): a plaintext mirror of the contract rules, used by practice mode and its AI.
@@ -104,7 +104,7 @@ GAME=<id> npx hardhat run --network sepolia scripts/bot-sepolia.ts   # a Blue Ja
 
 A full onchain round takes about 25–30 seconds on Sepolia (encrypt, seal, resolve, public decrypt,
 private report). A seal that resolves the round uses about 12M gas, so the app always sends seals
-with a 15M gas limit; keep about 0.05 Sepolia ETH in the wallet.
+with a 16M gas limit; keep about 0.05 Sepolia ETH in the wallet.
 
 ## Tests
 

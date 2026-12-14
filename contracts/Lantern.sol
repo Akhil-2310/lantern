@@ -77,7 +77,7 @@ contract Lantern is ZamaEthereumConfig {
         euint8 seeX; // opponent's cell if within SIGHT, else 255
         euint8 seeY;
         ebool seeCarrying; // opponent carries the treasure (only true when seen)
-        euint8 scan; // 0 = no scan, else the opponent's district + 1 (a decoy can fake it)
+        euint8 scan; // 0 = no scan, else your distance to the opponent + 1 (a live decoy fakes it)
         euint8 chest; // 0 = nothing, 1 = you dug the spot but it was already taken, 2 = you dug up the treasure
         euint8 tackle; // 0 = no contest, 1 = you won, 2 = you lost
         euint8 myRoll; // dice of the last contest (0 if none)
@@ -89,7 +89,8 @@ contract Lantern is ZamaEthereumConfig {
     struct Crew {
         address player;
         euint8 action; // sealed action for the current round
-        euint8 decoyDistrict;
+        euint8 decoyX; // where the decoy was planted: scans and the beacon point here while it lives
+        euint8 decoyY;
         euint8 decoyTtl;
         euint64 staked;
         uint8 strikes; // missed deadlines
@@ -214,9 +215,11 @@ contract Lantern is ZamaEthereumConfig {
             r.theirRoll = FHE.asEuint8(0);
             r.decoys = FHE.asEuint8(DECOYS);
             r.near = _dist(r.x, r.y, g.treasureX, g.treasureY);
-            c[i].decoyDistrict = FHE.asEuint8(0);
+            c[i].decoyX = FHE.asEuint8(0);
+            c[i].decoyY = FHE.asEuint8(0);
             c[i].decoyTtl = FHE.asEuint8(0);
-            FHE.allowThis(c[i].decoyDistrict);
+            FHE.allowThis(c[i].decoyX);
+            FHE.allowThis(c[i].decoyY);
             FHE.allowThis(c[i].decoyTtl);
             _shareReport(gameId, i);
             _trailX[gameId][i].push(r.x);
@@ -454,12 +457,14 @@ contract Lantern is ZamaEthereumConfig {
         FHE.allowThis(g.holder);
         r.chest = FHE.select(takes, FHE.asEuint8(2), FHE.select(onSpot, FHE.asEuint8(1), FHE.asEuint8(0)));
 
-        // Decoy: plant a false signal in the current district for a few rounds.
+        // Decoy: plant a false signal on this cell for a few rounds; walk away and scans point here.
         ebool decoy = FHE.and(FHE.eq(action, ACT_DECOY), FHE.gt(r.decoys, 0));
         r.decoys = FHE.sub(r.decoys, FHE.asEuint8(decoy));
-        crew.decoyDistrict = FHE.select(decoy, _district(r.x, r.y), crew.decoyDistrict);
+        crew.decoyX = FHE.select(decoy, r.x, crew.decoyX);
+        crew.decoyY = FHE.select(decoy, r.y, crew.decoyY);
         crew.decoyTtl = FHE.select(decoy, FHE.asEuint8(DECOY_ROUNDS), crew.decoyTtl);
-        FHE.allowThis(crew.decoyDistrict);
+        FHE.allowThis(crew.decoyX);
+        FHE.allowThis(crew.decoyY);
         FHE.allowThis(crew.decoyTtl);
 
         crew.action = action;
@@ -496,14 +501,20 @@ contract Lantern is ZamaEthereumConfig {
         // 2. Who carries the treasure now, and what each crew can see.
         r0.carrying = FHE.eq(g.holder, 1);
         r1.carrying = FHE.eq(g.holder, 2);
-        euint8[2] memory signal; // the district each crew appears in (a live decoy fakes it)
+        // Where each crew appears to scans and the beacon: its decoy's cell while one is live.
+        euint8[2] memory ax;
+        euint8[2] memory ay;
+        euint8[2] memory signal; // the district each crew appears in
         for (uint8 i = 0; i < 2; i++) {
             Report storage me = _reports[gameId][i];
-            signal[i] = FHE.select(FHE.gt(c[i].decoyTtl, 0), c[i].decoyDistrict, _district(me.x, me.y));
+            ebool live = FHE.gt(c[i].decoyTtl, 0);
+            ax[i] = FHE.select(live, c[i].decoyX, me.x);
+            ay[i] = FHE.select(live, c[i].decoyY, me.y);
+            signal[i] = _district(ax[i], ay[i]);
         }
         ebool visible = FHE.le(_dist(r0.x, r0.y, r1.x, r1.y), SIGHT);
-        _see(r0, r1, visible, c[0].action, signal[1]);
-        _see(r1, r0, visible, c[1].action, signal[0]);
+        _see(r0, r1, visible, c[0].action, ax[1], ay[1]);
+        _see(r1, r0, visible, c[1].action, ax[0], ay[0]);
 
         // 3. Extraction: the carrier standing on their own hideout wins.
         (uint8 h0x, uint8 h0y) = home(0);
@@ -562,12 +573,13 @@ contract Lantern is ZamaEthereumConfig {
         r.y = FHE.select(sendHome, FHE.asEuint8(hy), r.y);
     }
 
-    /// @dev Fill `me`'s view of `them`: exact cell when in sight, and a scan reading if asked.
-    function _see(Report storage me, Report storage them, ebool visible, euint8 action, euint8 theirSignal) internal {
+    /// @dev Fill `me`'s view of `them`: exact cell when in sight, and if `me` scanned, the distance to
+    ///      where `them` appears to be (`tx`, `ty`: their real cell, or their decoy's while it lives).
+    function _see(Report storage me, Report storage them, ebool visible, euint8 action, euint8 tx, euint8 ty) internal {
         me.seeX = FHE.select(visible, them.x, FHE.asEuint8(UNSEEN));
         me.seeY = FHE.select(visible, them.y, FHE.asEuint8(UNSEEN));
         me.seeCarrying = FHE.and(visible, them.carrying);
-        me.scan = FHE.select(FHE.eq(action, ACT_SCAN), FHE.add(theirSignal, 1), FHE.asEuint8(0));
+        me.scan = FHE.select(FHE.eq(action, ACT_SCAN), FHE.add(_dist(me.x, me.y, tx, ty), 1), FHE.asEuint8(0));
     }
 
     function _applyReveal(

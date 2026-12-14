@@ -426,7 +426,7 @@ function ReportCard({
       text: report.near === 0 ? <b>The treasure is right under you.</b> : <>The treasure is <b>{report.near} {report.near === 1 ? "step" : "steps"}</b> away (on the gold ring).</>,
       tone: "gold",
     });
-  if (report.scan) lines.push({ icon: "📡", text: <>Scan: {rivalName} reads as in <b>{DISTRICTS[report.scan - 1].name}</b></> });
+  if (report.scan) lines.push({ icon: "📡", text: <>Scan: {rivalName} is <b>{report.scan - 1} step{report.scan - 1 === 1 ? "" : "s"}</b> away</> });
   if (report.see) lines.push({ icon: "👀", text: <>{rivalName} spotted at <b>{cellName(report.see)}</b>{report.seeCarrying ? " carrying the treasure!" : ""}</>, tone: report.seeCarrying ? "bad" : undefined });
   else lines.push({ icon: "🌫", text: `${rivalName} is not within 2 steps.` });
   if (report.tackle === 1) lines.push({ icon: "💥", text: <b>You won the tackle ({report.myRoll} vs {report.theirRoll}).</b>, tone: "good" });

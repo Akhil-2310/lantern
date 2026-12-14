@@ -388,25 +388,25 @@ describe("Lantern", function () {
   // ------------------------------------------------------------------ scans, decoys, tackles
 
   describe("intel and contact", function () {
-    it("a scan privately returns the other crew's district", async function () {
+    it("a scan privately returns your distance to the other crew", async function () {
       const id = await startGame();
       await round(id, HOME[0], { x: 4, y: 0 }, Act.Scan, Act.None);
-      expect((await report(id, 0)).scan).to.eq(district({ x: 4, y: 0 }) + 1);
+      expect((await report(id, 0)).scan).to.eq(dist(HOME[0], { x: 4, y: 0 }) + 1);
       expect((await report(id, 1)).scan).to.eq(0);
     });
 
-    it("a decoy fakes the district that scans and the beacon report", async function () {
+    it("a decoy makes scans measure the distance to where it was planted", async function () {
       const id = await startGame();
-      // Crew 1 plants a decoy at home (Uptown), then walks into the Docks.
+      // Crew 1 plants a decoy at its camp, then walks west while crew 0 heads north.
       await round(id, HOME[0], HOME[1], Act.None, Act.Decoy);
-      await round(id, HOME[0], { x: 4, y: 0 });
-      await round(id, HOME[0], { x: 2, y: 0 }, Act.Scan);
-      expect(district({ x: 2, y: 0 })).to.not.eq(district(HOME[1]));
-      expect((await report(id, 0)).scan).to.eq(district(HOME[1]) + 1);
+      await round(id, { x: 0, y: 4 }, { x: 4, y: 0 });
+      await round(id, { x: 0, y: 2 }, { x: 2, y: 0 }, Act.Scan);
+      expect(dist({ x: 0, y: 2 }, HOME[1])).to.not.eq(dist({ x: 0, y: 2 }, { x: 2, y: 0 }));
+      expect((await report(id, 0)).scan).to.eq(dist({ x: 0, y: 2 }, HOME[1]) + 1);
       expect((await report(id, 1)).decoys).to.eq(1);
       // The decoy has burned out: scans tell the truth again.
-      await round(id, HOME[0], { x: 2, y: 0 }, Act.Scan);
-      expect((await report(id, 0)).scan).to.eq(district({ x: 2, y: 0 }) + 1);
+      await round(id, { x: 0, y: 2 }, { x: 2, y: 0 }, Act.Scan);
+      expect((await report(id, 0)).scan).to.eq(dist({ x: 0, y: 2 }, { x: 2, y: 0 }) + 1);
     });
 
     it("a tackle within 1 cell rolls two d6, and the winner takes the treasure", async function () {

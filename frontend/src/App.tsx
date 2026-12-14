@@ -180,7 +180,7 @@ export default function App() {
       )}
       {wallet && eth !== null && eth < 20_000_000_000_000_000n && route !== "practice" && route !== null && (
         <div className="banner warn">
-          This wallet has {(Number(eth) / 1e18).toFixed(4)} Sepolia ETH. Each move needs up to 15M gas reserved: get about 0.05 ETH from a{" "}
+          This wallet has {(Number(eth) / 1e18).toFixed(4)} Sepolia ETH. Each move needs up to 16M gas reserved: get about 0.05 ETH from a{" "}
           <a href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia" target="_blank" rel="noreferrer">
             Sepolia faucet
           </a>

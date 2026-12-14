@@ -142,7 +142,7 @@ export async function send(c: Contract, method: string, ...args: unknown[]) {
   // between the wallet's gas estimate and inclusion, so always leave room for the heavy path.
   // Estimate here too, so the wallet doesn't have to (its RPC is what fails).
   const est: bigint = await sim.getFunction(method).estimateGas(...args, { from });
-  const gasLimit = RESOLVING.has(method) ? 15_000_000n : (est * 13n) / 10n;
+  const gasLimit = RESOLVING.has(method) ? 16_000_000n : (est * 13n) / 10n;
   // Fees from the public RPC too, and send "unchecked": ethers' normal send polls the wallet's RPC
   // (eth_blockNumber, eth_getTransactionByHash) after signing, and wallet RPCs such as the default
   // Sepolia endpoint in some wallets rate-limit with HTTP 429. We wait for the receipt ourselves.

@@ -29,7 +29,7 @@ async function main() {
       }
       const enc = await fhevm.createEncryptedInput(L, me.address).add8(6).add8(0).add8(0).encrypt();
       try {
-        await (await g0.sealOrders(ID, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, clear, proof, { gasLimit: 15_000_000 })).wait();
+        await (await g0.sealOrders(ID, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, clear, proof, { gasLimit: 16_000_000 })).wait();
         log("Blue Jay sealed (hold at hideout)");
       } catch (e: any) { log("seal failed", e.shortMessage ?? e.message?.slice(0, 120)); }
     }

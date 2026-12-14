@@ -3,7 +3,7 @@ import { City3D, type View3D } from "../game/City3D";
 import type { Crew, Pos } from "../lib/game";
 
 export type CityFx = {
-  scan: (at: Pos, district: number | null) => void;
+  scan: (at: Pos, steps: number | null) => void;
   beacon: (district: number) => void;
   dig: (at: Pos, result: "empty" | "treasure") => void;
   tackle: (at: Pos, won: boolean | null) => void;

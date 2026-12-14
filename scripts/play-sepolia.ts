@@ -144,7 +144,7 @@ async function main() {
       async () => fhevm.createEncryptedInput(addr, await s.getAddress()).add8(to.x).add8(to.y).add8(action).encrypt(),
       "encrypt",
     );
-    const tx = await game.connect(s).sealOrders(id, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, rev.clear, rev.proof, { gasLimit: 15_000_000, ...FEES });
+    const tx = await game.connect(s).sealOrders(id, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, rev.clear, rev.proof, { gasLimit: 16_000_000, ...FEES });
     const rc = await tx.wait();
     return { rev, gas: rc!.gasUsed };
   }

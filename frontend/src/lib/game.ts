@@ -15,9 +15,9 @@ export const Act = { None: 0, Scan: 1, Tackle: 2, Decoy: 3 } as const;
 export type ActId = (typeof Act)[keyof typeof Act];
 export const ACTIONS: { id: ActId; name: string; icon: string; blurb: string }[] = [
   { id: Act.None, name: "Sneak", icon: "👣", blurb: "Just move. Quiet and simple." },
-  { id: Act.Scan, name: "Scan", icon: "📡", blurb: "Learn which district your rival is in (a decoy can lie)." },
+  { id: Act.Scan, name: "Scan", icon: "📡", blurb: "Learn exactly how many steps away your rival is (a decoy can lie)." },
   { id: Act.Tackle, name: "Tackle", icon: "💥", blurb: "If your rival ends within 1 cell, roll dice. Win: steal the treasure or send them home." },
-  { id: Act.Decoy, name: "Decoy", icon: "🎭", blurb: "Fake your district on scans and the beacon for 3 rounds. 2 per game." },
+  { id: Act.Decoy, name: "Decoy", icon: "🎭", blurb: "Leave a fake trace here: for 3 rounds scans and the beacon point to it. 2 per game." },
 ];
 
 export const Phase = { None: 0, Open: 1, Playing: 2, Finished: 3 } as const;
@@ -109,7 +109,7 @@ export type RoundIntel = {
   round: number;
   myPos: Pos; // where I ended the round
   seen: Pos | null; // rival's exact cell, if within SIGHT
-  scan: number | null; // rival's district from my scan (null if I did not scan)
+  scan: number | null; // my distance to the rival from my scan (null if I did not scan)
   beacon: number | null; // public beacon: 0..3 district of the carrier, 4 = still buried, null = none
   rivalCarrying: boolean | null; // true only if I saw them carrying
   iCarried: boolean; // I held the treasure at the end of the round (then the beacon points at me)
@@ -119,8 +119,8 @@ export type RoundIntel = {
 /**
  * Deduction aid: every cell where the rival could be, given everything this crew has learned.
  * The rival starts at its hideout and moves up to 2 cells a round. Not being seen means it is more
- * than 2 cells away. Scans and beacons narrow it to a district, unless the player chooses not to
- * trust them (a decoy fakes both).
+ * than 2 cells away. A scan puts it on the ring at that distance, a beacon in a district, unless the
+ * player chooses not to trust them (a decoy fakes both).
  */
 export function possibleRival(rival: Crew, intel: RoundIntel[], trustSignals: boolean): Set<string> {
   let set = new Set([key(HOME[rival])]);
@@ -137,7 +137,7 @@ export function possibleRival(rival: Crew, intel: RoundIntel[], trustSignals: bo
       continue;
     }
     set = new Set([...set].filter((k) => dist(toPos(k), i.myPos) > SIGHT));
-    if (trustSignals && i.scan !== null) set = new Set([...set].filter((k) => districtOf(toPos(k)) === i.scan));
+    if (trustSignals && i.scan !== null) set = new Set([...set].filter((k) => dist(toPos(k), i.myPos) === i.scan));
     // If the treasure is out and I am not carrying it, the beacon points at the rival.
     if (trustSignals && i.beacon !== null && i.beacon < 4 && !i.iCarried)
       set = new Set([...set].filter((k) => districtOf(toPos(k)) === i.beacon));
