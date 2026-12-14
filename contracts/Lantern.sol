@@ -8,17 +8,20 @@ import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984
 /// @title Lantern: a city chase where the Runner's trail is encrypted onchain
 /// @notice Two players, two roles. The Runner moves through an 8x8 city with an encrypted position,
 /// hunting for hidden caches before slipping out through a secret extraction point. The Hunter
-/// commands two public agents and must corner the Runner using alarms, scans and deduction.
+/// commands two police units and must corner the Runner using alarms, scans and deduction.
+/// Stakes and action fees are paid in Zama's confidential cUSDC (ERC-7984).
 ///
 /// Board: x and y in [0, 8). Cells where both x and y are odd are buildings (impassable).
 /// Districts: 0 = Docks (NW), 1 = Uptown (NE), 2 = Market (SW), 3 = Old Town (SE).
 ///
-/// Turn loop (one transaction per player per turn):
-///   Runner turn -> sighting/status become publicly decryptable
-///   Hunter turn (carries the KMS proof for the Runner turn's public values) -> "caught" becomes public
-///   Runner turn (carries the KMS proof for "caught") -> ...
-/// When a game ends, the whole hidden history is made publicly decryptable so anyone can replay
-/// and verify it against KMS signatures.
+/// Rounds are simultaneous: both players commit encrypted orders before anything moves.
+///   1. Hunter tx: publishes the KMS-verified result of the previous round, then commits
+///      encrypted orders for both units (and an encrypted, optional scan).
+///   2. Runner tx: commits an encrypted move (and an encrypted, optional flare) and resolves the
+///      round: units and Runner move at the same time, then capture, loot, alarm and escape checks.
+///      The round's public outcome (sighting, status, new unit positions) becomes decryptable.
+/// Neither player can react to the other's move, and two transactions settle a round.
+/// When a game ends, the whole hidden history is made publicly decryptable for a verified replay.
 contract Lantern is ZamaEthereumConfig {
     // ---------------------------------------------------------------- constants
 
@@ -27,16 +30,17 @@ contract Lantern is ZamaEthereumConfig {
     uint8 public constant CACHES_TO_ESCAPE = 2;
     uint8 public constant MAX_ROUNDS = 15;
     uint8 public constant RUNNER_SPEED = 2;
+    uint8 public constant UNIT_SPEED = 1;
     uint8 public constant SCAN_RANGE = 2;
     uint8 public constant MIN_START_DISTANCE = 3;
-    /// @dev Alarm chance out of 256 on a normal turn and on a turn where a cache was looted.
+    /// @dev Alarm chance out of 256 on a normal round and on a round where a cache was looted.
     uint8 public constant ALARM_QUIET = 48; // ~19%
     uint8 public constant ALARM_LOOT = 160; // ~62%
-    uint64 public constant STAKE = 50;
-    uint64 public constant FLARE_COST = 20;
-    uint64 public constant SCAN_COST = 10;
+    /// @dev cUSDC amounts (6 decimals).
+    uint64 public constant STAKE = 10_000_000; // 10 cUSDC
+    uint64 public constant FLARE_COST = 2_000_000; // 2 cUSDC
+    uint64 public constant SCAN_COST = 1_000_000; // 1 cUSDC
     uint64 public constant TURN_TIMEOUT = 10 minutes;
-    uint8 public constant NO_SCAN = 255;
 
     uint8 internal constant STATUS_RUNNING = 0;
     uint8 internal constant STATUS_ESCAPED = 1;
@@ -48,8 +52,8 @@ contract Lantern is ZamaEthereumConfig {
         None,
         Open, // waiting for a second player
         RunnerPlace, // Runner secretly picks a start cell
-        HunterTurn,
-        RunnerTurn,
+        HunterTurn, // Hunter commits encrypted unit orders
+        RunnerTurn, // Runner commits an encrypted move and resolves the round
         Finished
     }
 
@@ -69,7 +73,7 @@ contract Lantern is ZamaEthereumConfig {
         Phase phase;
         uint8 round;
         uint64 deadline;
-        // Hunter agents (public)
+        // Police units (public between rounds)
         uint8[2] ax;
         uint8[2] ay;
         // Runner state (encrypted, readable by the Runner only)
@@ -83,13 +87,18 @@ contract Lantern is ZamaEthereumConfig {
         euint8[3] cx;
         euint8[3] cy;
         ebool[3] looted;
-        // Values awaiting public decryption
-        bool runnerRevealPending;
-        bool hunterRevealPending;
+        // The Hunter's committed orders for this round (encrypted, readable by the Hunter only)
+        euint8[2] ox;
+        euint8[2] oy;
+        ebool scanOn;
+        ebool scanSecond; // scan from unit 1 instead of unit 0
+        // Round outcome awaiting public decryption
+        bool revealPending;
         ebool pendingSighted;
         euint8 pendingDistrict;
         euint8 pendingStatus;
-        ebool pendingCaught;
+        euint8[2] pendingAx;
+        euint8[2] pendingAy;
         // Last public sighting
         bool lastSighted;
         uint8 lastDistrict;
@@ -118,10 +127,14 @@ contract Lantern is ZamaEthereumConfig {
     event GameCreated(uint256 indexed gameId, address indexed creator, bool creatorIsRunner);
     event GameJoined(uint256 indexed gameId, address indexed runner, address indexed hunter);
     event RunnerPlaced(uint256 indexed gameId);
-    event RunnerMoved(uint256 indexed gameId, uint8 round, bytes32 sighted, bytes32 district, bytes32 status);
-    event Sighting(uint256 indexed gameId, uint8 round, bool sighted, uint8 district);
-    event HunterMoved(uint256 indexed gameId, uint8 round, uint8[2] ax, uint8[2] ay, uint8 scanAgent, bytes32 caught);
-    event ScanResult(uint256 indexed gameId, uint8 round, uint8 agent, bytes32 inRange);
+    /// @notice The Hunter committed encrypted orders for `round`.
+    event OrdersCommitted(uint256 indexed gameId, uint8 round);
+    /// @notice The Runner moved and `round` was resolved; its outcome handles are now publicly decryptable.
+    event RoundResolved(uint256 indexed gameId, uint8 round, bytes32 sighted, bytes32 district, bytes32 status);
+    /// @notice The verified public outcome of `round`.
+    event RoundRevealed(uint256 indexed gameId, uint8 round, bool sighted, uint8 district, uint8[2] ax, uint8[2] ay);
+    /// @notice Scan answer handle for `round`; only the Hunter can decrypt it (it is false if no scan was bought).
+    event ScanResult(uint256 indexed gameId, uint8 round, bytes32 inRange);
     event GameFinished(uint256 indexed gameId, address indexed winner, EndReason reason);
 
     // ---------------------------------------------------------------- errors
@@ -130,10 +143,9 @@ contract Lantern is ZamaEthereumConfig {
     error NotYourTurn();
     error NotAPlayer();
     error CannotJoinOwnGame();
-    error InvalidAgentMove();
-    error InvalidScanAgent();
     error DeadlineNotReached();
     error NothingToReveal();
+    error RevealFirst();
 
     constructor(IERC7984 token_) {
         token = token_;
@@ -141,7 +153,7 @@ contract Lantern is ZamaEthereumConfig {
 
     // ================================================================ lobby
 
-    /// @notice Open a new game and stake `STAKE` OIL. The caller must have set this contract as an
+    /// @notice Open a new game and stake `STAKE` cUSDC. The caller must have set this contract as an
     /// operator on the token (`token.setOperator(lantern, until)`).
     /// @param asRunner true to play the Runner, false to play the Hunter.
     function createGame(bool asRunner) external returns (uint256 gameId) {
@@ -156,7 +168,7 @@ contract Lantern is ZamaEthereumConfig {
         emit GameCreated(gameId, msg.sender, asRunner);
     }
 
-    /// @notice Join an open game in the remaining role and stake `STAKE` OIL. Hides the caches and
+    /// @notice Join an open game in the remaining role and stake `STAKE` cUSDC. Hides the caches and
     /// the extraction point using onchain randomness.
     function joinGame(uint256 gameId) external {
         Game storage g = _games[gameId];
@@ -167,7 +179,7 @@ contract Lantern is ZamaEthereumConfig {
 
         _collect(g, msg.sender, FHE.asEuint64(STAKE));
 
-        // Hunter agents start at police HQ in the middle of the city.
+        // Police units start at HQ in the middle of the city.
         g.ax = [3, 4];
         g.ay = [4, 3];
 
@@ -200,7 +212,7 @@ contract Lantern is ZamaEthereumConfig {
     // ================================================================ runner
 
     /// @notice The Runner secretly chooses a start cell. It must be a street at least
-    /// `MIN_START_DISTANCE` away from both agents; an invalid choice silently becomes (0, 0)
+    /// `MIN_START_DISTANCE` away from both units; an invalid choice silently becomes (0, 0)
     /// so that nothing about the input leaks through a revert.
     function placeRunner(uint256 gameId, externalEuint8 encX, externalEuint8 encY, bytes calldata proof) external {
         Game storage g = _games[gameId];
@@ -226,37 +238,53 @@ contract Lantern is ZamaEthereumConfig {
         emit RunnerPlaced(gameId);
     }
 
-    /// @notice The Runner's turn: move up to `RUNNER_SPEED` cells and optionally fire a flare (a fake
-    /// sighting in a district of your choice). Every input is encrypted, including whether a flare
-    /// was used, so all Runner turns look identical onchain.
-    /// @param caughtCleartexts / caughtProof  KMS public decryption of the previous Hunter turn's
-    /// "caught" flag. Pass empty bytes on the first move.
+    /// @notice The Runner's half of the round: move up to `RUNNER_SPEED` cells and optionally fire a
+    /// flare (a fake sighting in a district of your choice). Every input is encrypted, including
+    /// whether a flare was used. This transaction resolves the round: the Hunter's committed orders
+    /// and the Runner's move happen at the same time.
     function runnerMove(
         uint256 gameId,
         externalEuint8 encX,
         externalEuint8 encY,
         externalEbool encFlare,
         externalEuint8 encFlareDistrict,
-        bytes calldata proof,
-        bytes calldata caughtCleartexts,
-        bytes calldata caughtProof
+        bytes calldata proof
     ) external {
         Game storage g = _games[gameId];
         if (g.phase != Phase.RunnerTurn) revert WrongPhase();
         if (msg.sender != g.runner) revert NotYourTurn();
-        if (g.hunterRevealPending && _applyHunterReveal(gameId, g, caughtCleartexts, caughtProof)) return;
 
         euint8 x = FHE.fromExternal(encX, proof);
         euint8 y = FHE.fromExternal(encY, proof);
         ebool flare = FHE.fromExternal(encFlare, proof);
         euint8 flareDistrict = FHE.and(FHE.fromExternal(encFlareDistrict, proof), 3);
 
-        // 1. Move (an illegal destination means the Runner stays put).
+        // 1. Simultaneous movement. Illegal orders mean "stay put" (no revert, nothing leaks).
+        euint8[2] memory nax;
+        euint8[2] memory nay;
+        for (uint256 i = 0; i < 2; i++) {
+            ebool ok = FHE.and(
+                _isStreet(g.ox[i], g.oy[i]),
+                FHE.le(_distToPoint(g.ox[i], g.oy[i], g.ax[i], g.ay[i]), UNIT_SPEED)
+            );
+            nax[i] = FHE.select(ok, g.ox[i], FHE.asEuint8(g.ax[i]));
+            nay[i] = FHE.select(ok, g.oy[i], FHE.asEuint8(g.ay[i]));
+        }
+        euint8 oldX = g.rx;
+        euint8 oldY = g.ry;
         ebool legal = FHE.and(_isStreet(x, y), FHE.le(_dist(x, y, g.rx, g.ry), RUNNER_SPEED));
         g.rx = FHE.select(legal, x, g.rx);
         g.ry = FHE.select(legal, y, g.ry);
 
-        // 2. Loot caches.
+        // 2. Capture: a unit ends on the Runner, or a unit and the Runner swap cells.
+        ebool caught = FHE.asEbool(false);
+        for (uint256 i = 0; i < 2; i++) {
+            ebool sameEnd = _samePos(g.rx, g.ry, nax[i], nay[i]);
+            ebool swapped = FHE.and(_onPoint(g.rx, g.ry, g.ax[i], g.ay[i]), _samePos(oldX, oldY, nax[i], nay[i]));
+            caught = FHE.or(caught, FHE.or(sameEnd, swapped));
+        }
+
+        // 3. Loot caches.
         ebool lootedNow = FHE.asEbool(false);
         for (uint256 i = 0; i < CACHES; i++) {
             ebool hit = FHE.and(_samePos(g.rx, g.ry, g.cx[i], g.cy[i]), FHE.not(g.looted[i]));
@@ -267,46 +295,56 @@ contract Lantern is ZamaEthereumConfig {
         }
         _updateHint(g);
 
-        // 3. Outcome: walking into an agent is a capture; reaching the exit with enough loot is an escape.
-        ebool onAgent = FHE.or(_onPoint(g.rx, g.ry, g.ax[0], g.ay[0]), _onPoint(g.rx, g.ry, g.ax[1], g.ay[1]));
+        // 4. Outcome: capture beats escape.
         ebool escaped = FHE.and(_samePos(g.rx, g.ry, g.exitX, g.exitY), FHE.ge(g.found, CACHES_TO_ESCAPE));
         euint8 status = FHE.select(
-            onAgent,
+            caught,
             FHE.asEuint8(STATUS_CAUGHT),
             FHE.select(escaped, FHE.asEuint8(STATUS_ESCAPED), FHE.asEuint8(STATUS_RUNNING))
         );
 
-        // 4. Alarm roll (onchain randomness): looting is noisy.
+        // 5. Alarm roll (onchain randomness): looting is noisy.
         euint8 roll = FHE.randEuint8();
         ebool alarm = FHE.lt(roll, FHE.select(lootedNow, FHE.asEuint8(ALARM_LOOT), FHE.asEuint8(ALARM_QUIET)));
 
-        // 5. Flare: costs FLARE_COST OIL; only works if the payment went through.
+        // 6. Flare: costs FLARE_COST cUSDC; only works if the payment went through.
         euint64 paid = _collect(g, msg.sender, FHE.select(flare, FHE.asEuint64(FLARE_COST), FHE.asEuint64(0)));
         ebool flareOn = FHE.and(flare, FHE.eq(paid, FLARE_COST));
 
-        // 6. Public sighting: a flare overrides the real district, and the two are indistinguishable.
+        // 7. Public sighting: a flare overrides the real district, and the two are indistinguishable.
         euint8 realDistrict = FHE.or(FHE.shr(g.rx, 2), FHE.shl(FHE.shr(g.ry, 2), 1));
         ebool sighted = FHE.or(alarm, flareOn);
-        euint8 district = FHE.select(
-            sighted,
-            FHE.select(flareOn, flareDistrict, realDistrict),
-            FHE.asEuint8(0)
-        );
+        euint8 district = FHE.select(sighted, FHE.select(flareOn, flareDistrict, realDistrict), FHE.asEuint8(0));
 
+        // 8. The Hunter's scan, from the scanning unit's new cell. Only the Hunter can read it.
+        euint8 sx = FHE.select(g.scanSecond, nax[1], nax[0]);
+        euint8 sy = FHE.select(g.scanSecond, nay[1], nay[0]);
+        ebool inRange = FHE.and(g.scanOn, FHE.le(_dist(g.rx, g.ry, sx, sy), SCAN_RANGE));
+        FHE.allowThis(inRange);
+        FHE.allow(inRange, g.hunter);
+        emit ScanResult(gameId, g.round, FHE.toBytes32(inRange));
+
+        // 9. The round's public outcome.
         g.pendingSighted = FHE.makePubliclyDecryptable(sighted);
         g.pendingDistrict = FHE.makePubliclyDecryptable(district);
         g.pendingStatus = FHE.makePubliclyDecryptable(status);
         FHE.allowThis(g.pendingSighted);
         FHE.allowThis(g.pendingDistrict);
         FHE.allowThis(g.pendingStatus);
-        g.runnerRevealPending = true;
+        for (uint256 i = 0; i < 2; i++) {
+            g.pendingAx[i] = FHE.makePubliclyDecryptable(nax[i]);
+            g.pendingAy[i] = FHE.makePubliclyDecryptable(nay[i]);
+            FHE.allowThis(g.pendingAx[i]);
+            FHE.allowThis(g.pendingAy[i]);
+        }
+        g.revealPending = true;
 
         _pushTrail(gameId, g.rx, g.ry, flareOn, alarm);
         _shareRunnerState(g);
 
         g.phase = Phase.HunterTurn;
         g.deadline = uint64(block.timestamp) + TURN_TIMEOUT;
-        emit RunnerMoved(
+        emit RoundResolved(
             gameId,
             g.round,
             FHE.toBytes32(g.pendingSighted),
@@ -317,85 +355,68 @@ contract Lantern is ZamaEthereumConfig {
 
     // ================================================================ hunter
 
-    /// @notice The Hunter's turn: move each agent up to one cell (public) and optionally scan around
-    /// one agent for `SCAN_COST` OIL. The scan answer ("is the Runner within SCAN_RANGE?") is
-    /// decryptable by the Hunter only.
-    /// @param runnerCleartexts / runnerProof  KMS public decryption of (sighted, district, status)
-    /// from the Runner's last turn. Pass empty bytes right after the Runner's placement.
+    /// @notice The Hunter's half of the round: commit encrypted orders for both units (each moves up
+    /// to `UNIT_SPEED` cells; an illegal order means the unit holds) and an optional scan around one
+    /// unit for `SCAN_COST` cUSDC. Nothing moves until the Runner commits too.
+    /// @param encX / encY  target cells for unit 0 and unit 1.
+    /// @param encScan  0 = scan from unit 0, 1 = scan from unit 1, anything else = no scan.
+    /// @param revealCleartexts / revealProof  KMS public decryption of the previous round's outcome
+    /// (see `getPendingHandles`). Pass empty bytes in round 1.
     function hunterMove(
         uint256 gameId,
-        uint8[2] calldata nx,
-        uint8[2] calldata ny,
-        uint8 scanAgent,
-        bytes calldata runnerCleartexts,
-        bytes calldata runnerProof
+        externalEuint8[2] calldata encX,
+        externalEuint8[2] calldata encY,
+        externalEuint8 encScan,
+        bytes calldata proof,
+        bytes calldata revealCleartexts,
+        bytes calldata revealProof
     ) external {
         Game storage g = _games[gameId];
         if (g.phase != Phase.HunterTurn) revert WrongPhase();
         if (msg.sender != g.hunter) revert NotYourTurn();
-        if (g.runnerRevealPending && _applyRunnerReveal(gameId, g, runnerCleartexts, runnerProof)) return;
-        if (scanAgent != NO_SCAN && scanAgent > 1) revert InvalidScanAgent();
+        if (g.revealPending && _applyReveal(gameId, g, revealCleartexts, revealProof)) return;
 
         for (uint256 i = 0; i < 2; i++) {
-            if (!_isStreetPlain(nx[i], ny[i]) || _distPlain(nx[i], ny[i], g.ax[i], g.ay[i]) > 1) {
-                revert InvalidAgentMove();
-            }
-            g.ax[i] = nx[i];
-            g.ay[i] = ny[i];
+            g.ox[i] = FHE.fromExternal(encX[i], proof);
+            g.oy[i] = FHE.fromExternal(encY[i], proof);
+            FHE.allowThis(g.ox[i]);
+            FHE.allowThis(g.oy[i]);
+            FHE.allow(g.ox[i], g.hunter);
+            FHE.allow(g.oy[i], g.hunter);
         }
 
-        if (scanAgent != NO_SCAN) {
-            euint64 paid = _collect(g, msg.sender, FHE.asEuint64(SCAN_COST));
-            ebool inRange = FHE.and(
-                FHE.le(_distToPoint(g.rx, g.ry, g.ax[scanAgent], g.ay[scanAgent]), SCAN_RANGE),
-                FHE.eq(paid, SCAN_COST)
-            );
-            FHE.allowThis(inRange);
-            FHE.allow(inRange, g.hunter);
-            emit ScanResult(gameId, g.round, scanAgent, FHE.toBytes32(inRange));
-        }
+        euint8 scan = FHE.fromExternal(encScan, proof);
+        ebool wantScan = FHE.lt(scan, 2);
+        euint64 paid = _collect(g, msg.sender, FHE.select(wantScan, FHE.asEuint64(SCAN_COST), FHE.asEuint64(0)));
+        g.scanOn = FHE.and(wantScan, FHE.eq(paid, SCAN_COST));
+        g.scanSecond = FHE.eq(scan, 1);
+        FHE.allowThis(g.scanOn);
+        FHE.allowThis(g.scanSecond);
 
-        ebool caught = FHE.or(_onPoint(g.rx, g.ry, g.ax[0], g.ay[0]), _onPoint(g.rx, g.ry, g.ax[1], g.ay[1]));
-        g.pendingCaught = FHE.makePubliclyDecryptable(caught);
-        FHE.allowThis(g.pendingCaught);
-        emit HunterMoved(gameId, g.round, g.ax, g.ay, scanAgent, FHE.toBytes32(g.pendingCaught));
-
-        if (g.round >= MAX_ROUNDS) {
-            // The city is locked down: the Runner ran out of time.
-            _finish(gameId, g.hunter, EndReason.OutOfTime);
-            return;
-        }
-
-        g.hunterRevealPending = true;
-        g.round += 1;
         g.phase = Phase.RunnerTurn;
         g.deadline = uint64(block.timestamp) + TURN_TIMEOUT;
+        emit OrdersCommitted(gameId, g.round);
     }
 
     // ================================================================ reveals & endings
 
-    /// @notice Anyone can publish the KMS-verified result of the Runner's last turn (for example the
-    /// Runner, to claim an escape right away).
-    function revealRunnerTurn(uint256 gameId, bytes calldata cleartexts, bytes calldata decryptionProof) external {
+    /// @notice Anyone can publish the KMS-verified outcome of the last round (for example the Runner,
+    /// to claim an escape right away).
+    function revealRound(uint256 gameId, bytes calldata cleartexts, bytes calldata decryptionProof) external {
         Game storage g = _games[gameId];
-        if (g.phase != Phase.HunterTurn || !g.runnerRevealPending) revert NothingToReveal();
-        _applyRunnerReveal(gameId, g, cleartexts, decryptionProof);
+        if (g.phase != Phase.HunterTurn || !g.revealPending) revert NothingToReveal();
+        _applyReveal(gameId, g, cleartexts, decryptionProof);
     }
 
-    /// @notice Anyone can publish the KMS-verified "caught" flag of the Hunter's last turn.
-    function revealHunterTurn(uint256 gameId, bytes calldata cleartexts, bytes calldata decryptionProof) external {
-        Game storage g = _games[gameId];
-        if (g.phase != Phase.RunnerTurn || !g.hunterRevealPending) revert NothingToReveal();
-        _applyHunterReveal(gameId, g, cleartexts, decryptionProof);
-    }
-
-    /// @notice If the player to move lets the deadline pass, the other player wins.
+    /// @notice If the player to move lets the deadline pass, the other player wins. A pending round
+    /// outcome must be revealed first, so a captured Runner cannot win on the Hunter's timeout.
     function claimTimeout(uint256 gameId) external {
         Game storage g = _games[gameId];
         if (block.timestamp <= g.deadline) revert DeadlineNotReached();
         if (g.phase == Phase.RunnerPlace || g.phase == Phase.RunnerTurn) {
             _finish(gameId, g.hunter, EndReason.Timeout);
         } else if (g.phase == Phase.HunterTurn) {
+            if (g.revealPending) revert RevealFirst();
             _finish(gameId, g.runner, EndReason.Timeout);
         } else {
             revert WrongPhase();
@@ -413,8 +434,7 @@ contract Lantern is ZamaEthereumConfig {
         uint64 deadline;
         uint8[2] ax;
         uint8[2] ay;
-        bool runnerRevealPending;
-        bool hunterRevealPending;
+        bool revealPending;
         bool lastSighted;
         uint8 lastDistrict;
         uint8 lastSightingRound;
@@ -433,8 +453,7 @@ contract Lantern is ZamaEthereumConfig {
             deadline: g.deadline,
             ax: g.ax,
             ay: g.ay,
-            runnerRevealPending: g.runnerRevealPending,
-            hunterRevealPending: g.hunterRevealPending,
+            revealPending: g.revealPending,
             lastSighted: g.lastSighted,
             lastDistrict: g.lastDistrict,
             lastSightingRound: g.lastSightingRound,
@@ -458,18 +477,29 @@ contract Lantern is ZamaEthereumConfig {
         );
     }
 
-    /// @notice Handles waiting for public decryption: (sighted, district, status) after a Runner
-    /// turn, (caught) after a Hunter turn.
-    function getPendingHandles(
-        uint256 gameId
-    ) external view returns (bytes32 sighted, bytes32 district, bytes32 status, bytes32 caught) {
+    /// @notice The last round's outcome handles, in the order `revealRound` expects:
+    /// sighted, district, status, unit0 x, unit0 y, unit1 x, unit1 y.
+    function getPendingHandles(uint256 gameId) external view returns (bytes32[] memory handles) {
         Game storage g = _games[gameId];
-        return (
-            FHE.toBytes32(g.pendingSighted),
-            FHE.toBytes32(g.pendingDistrict),
-            FHE.toBytes32(g.pendingStatus),
-            FHE.toBytes32(g.pendingCaught)
-        );
+        handles = new bytes32[](7);
+        handles[0] = FHE.toBytes32(g.pendingSighted);
+        handles[1] = FHE.toBytes32(g.pendingDistrict);
+        handles[2] = FHE.toBytes32(g.pendingStatus);
+        handles[3] = FHE.toBytes32(g.pendingAx[0]);
+        handles[4] = FHE.toBytes32(g.pendingAy[0]);
+        handles[5] = FHE.toBytes32(g.pendingAx[1]);
+        handles[6] = FHE.toBytes32(g.pendingAy[1]);
+    }
+
+    /// @notice The Hunter's committed orders for the current round (decryptable by the Hunter only).
+    function getOrderHandles(uint256 gameId) external view returns (bytes32[4] memory handles) {
+        Game storage g = _games[gameId];
+        handles = [
+            FHE.toBytes32(g.ox[0]),
+            FHE.toBytes32(g.oy[0]),
+            FHE.toBytes32(g.ox[1]),
+            FHE.toBytes32(g.oy[1])
+        ];
     }
 
     /// @notice Everything that was hidden, in replay order. Publicly decryptable once the game is over.
@@ -525,52 +555,49 @@ contract Lantern is ZamaEthereumConfig {
 
     // ================================================================ internals
 
-    function _applyRunnerReveal(
+    function _applyReveal(
         uint256 gameId,
         Game storage g,
         bytes calldata cleartexts,
         bytes calldata decryptionProof
     ) internal returns (bool ended) {
-        bytes32[] memory handles = new bytes32[](3);
+        bytes32[] memory handles = new bytes32[](7);
         handles[0] = FHE.toBytes32(g.pendingSighted);
         handles[1] = FHE.toBytes32(g.pendingDistrict);
         handles[2] = FHE.toBytes32(g.pendingStatus);
+        handles[3] = FHE.toBytes32(g.pendingAx[0]);
+        handles[4] = FHE.toBytes32(g.pendingAy[0]);
+        handles[5] = FHE.toBytes32(g.pendingAx[1]);
+        handles[6] = FHE.toBytes32(g.pendingAy[1]);
         FHE.checkSignatures(handles, cleartexts, decryptionProof);
-        (bool sighted, uint8 district, uint8 status) = abi.decode(cleartexts, (bool, uint8, uint8));
-        g.runnerRevealPending = false;
+        (bool sighted, uint8 district, uint8 status, uint8 ax0, uint8 ay0, uint8 ax1, uint8 ay1) = abi.decode(
+            cleartexts,
+            (bool, uint8, uint8, uint8, uint8, uint8, uint8)
+        );
+        g.revealPending = false;
+        g.ax = [ax0, ax1];
+        g.ay = [ay0, ay1];
         g.lastSighted = sighted;
         if (sighted) {
             g.lastDistrict = district;
             g.lastSightingRound = g.round;
         }
-        emit Sighting(gameId, g.round, sighted, district);
+        emit RoundRevealed(gameId, g.round, sighted, district, g.ax, g.ay);
 
-        if (status == STATUS_ESCAPED) {
-            _finish(gameId, g.runner, EndReason.Escaped);
-            return true;
-        }
         if (status == STATUS_CAUGHT) {
             _finish(gameId, g.hunter, EndReason.Caught);
             return true;
         }
-        return false;
-    }
-
-    function _applyHunterReveal(
-        uint256 gameId,
-        Game storage g,
-        bytes calldata cleartexts,
-        bytes calldata decryptionProof
-    ) internal returns (bool ended) {
-        bytes32[] memory handles = new bytes32[](1);
-        handles[0] = FHE.toBytes32(g.pendingCaught);
-        FHE.checkSignatures(handles, cleartexts, decryptionProof);
-        bool caught = abi.decode(cleartexts, (bool));
-        g.hunterRevealPending = false;
-        if (caught) {
-            _finish(gameId, g.hunter, EndReason.Caught);
+        if (status == STATUS_ESCAPED) {
+            _finish(gameId, g.runner, EndReason.Escaped);
             return true;
         }
+        if (g.round >= MAX_ROUNDS) {
+            // The city is locked down: the Runner ran out of time.
+            _finish(gameId, g.hunter, EndReason.OutOfTime);
+            return true;
+        }
+        g.round += 1;
         return false;
     }
 
@@ -579,8 +606,7 @@ contract Lantern is ZamaEthereumConfig {
         g.phase = Phase.Finished;
         g.winner = winner;
         g.endReason = reason;
-        g.runnerRevealPending = false;
-        g.hunterRevealPending = false;
+        g.revealPending = false;
 
         // Pay the whole encrypted pot to the winner.
         FHE.allowTransient(g.pot, address(token));
