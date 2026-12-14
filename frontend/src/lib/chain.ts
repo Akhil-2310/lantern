@@ -115,6 +115,8 @@ export function errorText(e: unknown): string {
   const err = e as { shortMessage?: string; reason?: string; message?: string; info?: { error?: { message?: string } } };
   const raw = err?.reason || err?.shortMessage || err?.info?.error?.message || err?.message || String(e);
   if (/user rejected|denied/i.test(raw)) return "You cancelled the request in your wallet.";
+  if (isRateLimit(e))
+    return "Your wallet's Sepolia RPC is rate-limiting requests (HTTP 429), so the transaction wasn't sent. Wait a few seconds and try again, or switch your wallet to another Sepolia RPC such as https://ethereum-sepolia-rpc.publicnode.com.";
   if (/insufficient funds/i.test(raw + (err?.message ?? ""))) return "Your wallet doesn't have enough Sepolia ETH for gas. Get some from a Sepolia faucet.";
   const data = revertData(e);
   if (data) {
@@ -145,11 +147,45 @@ export async function send(c: Contract, method: string, ...args: unknown[]) {
   // between the wallet's gas estimate and inclusion, so always leave room for the heavy path.
   // Estimate here too, so the wallet doesn't have to (its RPC is what fails).
   const est: bigint = await sim.getFunction(method).estimateGas(...args, { from });
-  const overrides = { gasLimit: RESOLVING.has(method) ? 15_000_000n : (est * 13n) / 10n };
-  const tx = await c.getFunction(method)(...args, overrides);
-  const rc = await publicRpc.waitForTransaction(tx.hash, 1, 300_000);
+  const gasLimit = RESOLVING.has(method) ? 15_000_000n : (est * 13n) / 10n;
+  // Fees from the public RPC too, and send "unchecked": ethers' normal send polls the wallet's RPC
+  // (eth_blockNumber, eth_getTransactionByHash) after signing, and wallet RPCs such as the default
+  // Sepolia endpoint in some wallets rate-limit with HTTP 429. We wait for the receipt ourselves.
+  const fee = await publicRpc.getFeeData();
+  const tip = fee.maxPriorityFeePerGas ?? 1_000_000n;
+  const base = (await publicRpc.getBlock("latest"))?.baseFeePerGas ?? 1_000_000_000n;
+  const signer = c.runner as JsonRpcSigner;
+  const hash = await withRetry(() =>
+    signer.sendUncheckedTransaction({
+      to: sim.target as string,
+      data: c.interface.encodeFunctionData(method, args),
+      gasLimit,
+      maxPriorityFeePerGas: tip,
+      maxFeePerGas: base * 2n + tip,
+      type: 2,
+    }),
+  );
+  const rc = await publicRpc.waitForTransaction(hash, 1, 300_000);
   if (!rc || rc.status !== 1) throw new Error("The transaction failed onchain. Try again in a moment.");
   return rc;
 }
 
 const RESOLVING = new Set(["sealOrders", "claimTimeout"]);
+
+const isRateLimit = (e: unknown) => /\b429\b|rate.?limit|too many requests/i.test(JSON.stringify(e, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) ?? "");
+
+/**
+ * Retry a wallet request that failed because the wallet's own RPC rate-limited it (HTTP 429).
+ * The request failed before anything was broadcast, so retrying is safe. The user may see the
+ * wallet's confirmation again.
+ */
+async function withRetry<T>(f: () => Promise<T>, tries = 3): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await f();
+    } catch (e) {
+      if (i + 1 >= tries || !isRateLimit(e)) throw e;
+      await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
+    }
+  }
+}
