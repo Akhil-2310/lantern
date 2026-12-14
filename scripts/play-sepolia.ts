@@ -134,7 +134,8 @@ async function main() {
     const carrying = await retry(() => fhevm.userDecryptEbool(h[2], addr, s), "user decrypt");
     const chest = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[7], addr, s), "user decrypt"));
     const near = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[12], addr, s), "user decrypt"));
-    return { pos: { x, y }, carrying, chest, near };
+    const scan = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[6], addr, s), "user decrypt"));
+    return { pos: { x, y }, carrying, chest, near, scan };
   }
 
   async function seal(crew: number, to: Pos, action = 0) {
@@ -158,7 +159,7 @@ async function main() {
     const left = SPOTS.filter((sp) => readings.every((r) => dist(r.pos, sp) === r.near));
     const goal = carrying ? HOME[0] : left.reduce((a, b) => (dist(me, b) < dist(me, a) ? b : a));
     const to = stepToward(me, goal, carrying ? 1 : 2);
-    const a = await seal(0, to);
+    const a = await seal(0, to, round === 1 ? 1 : 0); // scan in round 1
     if (a.rev.status) break;
     await until(() => game.getGame(id), (v) => v.sealed0 && !v.revealPending, "crew 0 seal");
     const b = await seal(1, HOME[1]);
@@ -167,7 +168,7 @@ async function main() {
     const out = await pending();
     log(`  public outcome: status=${out.status} beacon=${out.beacon} (revealPending=${g.revealPending})`);
     const r = await report(0);
-    log(`  crew 0 private report: at (${r.pos.x},${r.pos.y}) carrying=${r.carrying} dig=${r.chest} near=${r.near}`);
+    log(`  crew 0 private report: at (${r.pos.x},${r.pos.y}) carrying=${r.carrying} dig=${r.chest} near=${r.near}${r.scan ? ` scan: rival ${r.scan - 1} steps away` : ""}`);
     me = r.pos;
     readings.push({ pos: r.pos, near: r.near });
     carrying = r.carrying;
