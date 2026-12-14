@@ -81,10 +81,15 @@ async function main() {
   const faucet = await ethers.getContractAt("LanternFaucet", faucetAddr);
   const token = await ethers.getContractAt("MockConfidentialUSDC", CUSDC);
 
-  const w1 = ethers.Wallet.createRandom().connect(ethers.provider);
-  require("fs").writeFileSync(process.env.KEY_OUT ?? "/dev/null", w1.privateKey); // to recover leftover test ETH
+  // Crew 1: reuse a saved throwaway wallet (CREW1_KEY_FILE) or make a fresh one funded by crew 0.
+  const fs = require("fs");
+  const keyFile = process.env.CREW1_KEY_FILE;
+  const w1 = (keyFile && fs.existsSync(keyFile) ? new ethers.Wallet(fs.readFileSync(keyFile, "utf8").trim()) : ethers.Wallet.createRandom()).connect(ethers.provider);
+  if (keyFile && !fs.existsSync(keyFile)) fs.writeFileSync(keyFile, w1.privateKey); // to recover leftover test ETH
   log("crew 0:", p0.address, " crew 1 (throwaway):", w1.address);
-  await (await p0.sendTransaction({ to: w1.address, value: ethers.parseEther(process.env.FUND ?? "0.002"), gasLimit: 300_000, ...FEES })).wait();
+  const fund = ethers.parseEther(process.env.FUND ?? "0.002");
+  if ((await ethers.provider.getBalance(w1.address)) < fund)
+    await (await p0.sendTransaction({ to: w1.address, value: fund, gasLimit: 300_000, ...FEES })).wait();
   const signers: [Signer, Signer] = [p0, w1];
 
   const expiry = Math.floor(Date.now() / 1000) + 30 * 24 * 3600;
