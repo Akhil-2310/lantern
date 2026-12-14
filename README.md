@@ -9,7 +9,7 @@ game on ciphertexts; each player can decrypt only their own report. This game ca
 transparent chain: with public state there is no fog, no bluff and no hidden treasure.
 
 - **Network:** Sepolia
-- **Game contract:** [`0x9273fb1635BA7DD000D1A58Eb55Cfa92906de5b0`](https://sepolia.etherscan.io/address/0x9273fb1635BA7DD000D1A58Eb55Cfa92906de5b0)
+- **Game contract:** [`0xA701A9E922559d99f11aA9e709bb06551794cd90`](https://sepolia.etherscan.io/address/0xA701A9E922559d99f11aA9e709bb06551794cd90)
 - **cUSDC faucet:** [`0x72366B5A30Ef2053C03892f396942Ea7610EbB27`](https://sepolia.etherscan.io/address/0x72366B5A30Ef2053C03892f396942Ea7610EbB27)
 - **Stakes:** Zama's confidential test USDC (ERC-7984), [`0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639`](https://sepolia.etherscan.io/address/0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639), from [Zama's Sepolia address list](https://github.com/zama-ai/protocol-apps/blob/main/docs/addresses/testnet/sepolia.md)
 
@@ -88,6 +88,7 @@ The frontend reads chain state from a public Sepolia RPC. To use your own, put i
 ```bash
 VITE_SEPOLIA_RPC=https://eth-sepolia.g.alchemy.com/v2/<your-key>   # reads, gas estimates, receipts, FHE SDK
 VITE_LOGS_RPC=https://ethereum-sepolia-rpc.publicnode.com          # optional: event logs need wide block ranges
+VITE_WALLETCONNECT_PROJECT_ID=...                                   # optional: adds WalletConnect (phone wallets) to the RainbowKit picker
 ```
 
 Deploy your own copy:

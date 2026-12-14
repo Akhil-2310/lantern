@@ -1,7 +1,7 @@
 {
-  "deployBlock": 12335846,
+  "deployBlock": 12337703,
   "lantern": {
-    "address": "0x9273fb1635BA7DD000D1A58Eb55Cfa92906de5b0",
+    "address": "0xA701A9E922559d99f11aA9e709bb06551794cd90",
     "abi": [
       {
         "inputs": [
@@ -412,19 +412,6 @@
       },
       {
         "inputs": [],
-        "name": "CHESTS",
-        "outputs": [
-          {
-            "internalType": "uint8",
-            "name": "",
-            "type": "uint8"
-          }
-        ],
-        "stateMutability": "view",
-        "type": "function"
-      },
-      {
-        "inputs": [],
         "name": "DECOYS",
         "outputs": [
           {
@@ -516,6 +503,19 @@
       },
       {
         "inputs": [],
+        "name": "SPOTS",
+        "outputs": [
+          {
+            "internalType": "uint8",
+            "name": "",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
         "name": "STAKE",
         "outputs": [
           {
@@ -551,30 +551,6 @@
         "name": "cancelGame",
         "outputs": [],
         "stateMutability": "nonpayable",
-        "type": "function"
-      },
-      {
-        "inputs": [
-          {
-            "internalType": "uint8",
-            "name": "i",
-            "type": "uint8"
-          }
-        ],
-        "name": "chest",
-        "outputs": [
-          {
-            "internalType": "uint8",
-            "name": "x",
-            "type": "uint8"
-          },
-          {
-            "internalType": "uint8",
-            "name": "y",
-            "type": "uint8"
-          }
-        ],
-        "stateMutability": "pure",
         "type": "function"
       },
       {
@@ -806,7 +782,12 @@
           },
           {
             "internalType": "bytes32",
-            "name": "realChest",
+            "name": "treasureX",
+            "type": "bytes32"
+          },
+          {
+            "internalType": "bytes32",
+            "name": "treasureY",
             "type": "bytes32"
           }
         ],
@@ -829,9 +810,9 @@
         "name": "getReportHandles",
         "outputs": [
           {
-            "internalType": "bytes32[12]",
+            "internalType": "bytes32[13]",
             "name": "h",
-            "type": "bytes32[12]"
+            "type": "bytes32[13]"
           }
         ],
         "stateMutability": "view",
@@ -951,6 +932,30 @@
           }
         ],
         "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
+            "internalType": "uint8",
+            "name": "i",
+            "type": "uint8"
+          }
+        ],
+        "name": "treasureSpot",
+        "outputs": [
+          {
+            "internalType": "uint8",
+            "name": "x",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint8",
+            "name": "y",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "pure",
         "type": "function"
       },
       {

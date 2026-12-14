@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { ConnectButton, useConnectModal } from "@rainbow-me/rainbowkit";
+import { useAccount } from "wagmi";
+import type { Eip1193Provider } from "ethers";
 import type { FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import { GameScreen } from "./components/GameScreen";
 import { Practice } from "./components/Practice";
@@ -55,26 +58,34 @@ export default function App() {
   const [eth, setEth] = useState<bigint | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const connect = useCallback(async () => {
-    setError(null);
-    try {
-      const w = await connectWallet();
-      setWallet(w);
-      setFhe(await getFhe());
-    } catch (e) {
-      setError(errorText(e));
+  // RainbowKit handles picking and connecting a wallet; once connected, hand its provider to ethers.
+  const { openConnectModal } = useConnectModal();
+  const { connector, address, isConnected, chainId } = useAccount();
+  const connect = useCallback(() => openConnectModal?.(), [openConnectModal]);
+  useEffect(() => {
+    let live = true;
+    if (!isConnected || !connector || !address) {
+      setWallet(null);
+      return;
     }
-  }, []);
+    setError(null);
+    (async () => {
+      const w = await connectWallet((await connector.getProvider()) as Eip1193Provider);
+      if (!live) return;
+      setWallet(w);
+      setBalance(null);
+      setFhe(await getFhe());
+    })().catch((e) => live && setError(errorText(e)));
+    return () => {
+      live = false;
+    };
+  }, [isConnected, connector, address, chainId]);
 
   // Warm up the Zama SDK in the background so the first move doesn't wait for it.
   useEffect(() => {
     if (DEPLOYED) getFhe().then(setFhe, () => {});
   }, []);
 
-  useEffect(() => {
-    window.ethereum?.on?.("accountsChanged", () => window.location.reload());
-    window.ethereum?.on?.("chainChanged", () => window.location.reload());
-  }, []);
 
   const loadAccount = useCallback(async () => {
     if (!wallet || !DEPLOYED) return;
@@ -155,16 +166,7 @@ export default function App() {
               {cooling ? "Faucet cooling" : "Get 100 cUSDC"}
             </button>
           )}
-          {wallet ? (
-            <span className="addr">
-              <i className="live" />
-              {shortAddr(wallet.address)}
-            </span>
-          ) : (
-            <button className="btn primary" onClick={connect}>
-              Connect wallet
-            </button>
-          )}
+          <ConnectButton label="Connect wallet" chainStatus="icon" showBalance={false} accountStatus="address" />
           </>
           )}
         </nav>

@@ -23,11 +23,6 @@ export const publicRpc = new JsonRpcProvider(
 export const readToken = new Contract(TOKEN_ADDRESS, TOKEN_ABI, publicRpc);
 export const readFaucet = new Contract(FAUCET_ADDRESS, FAUCET_ABI, publicRpc);
 
-declare global {
-  interface Window {
-    ethereum?: Eip1193Provider & { on?: (e: string, cb: (...a: unknown[]) => void) => void };
-  }
-}
 
 export type Wallet = {
   eip1193: Eip1193Provider;
@@ -39,8 +34,8 @@ export type Wallet = {
   faucet: Contract;
 };
 
-export async function connectWallet(): Promise<Wallet> {
-  const eip1193 = window.ethereum;
+/** Wrap a connected wallet's EIP-1193 provider (from RainbowKit, or `window.ethereum`) for ethers. */
+export async function connectWallet(eip1193: Eip1193Provider | undefined = (window as { ethereum?: Eip1193Provider }).ethereum): Promise<Wallet> {
   if (!eip1193) throw new Error("No browser wallet found. Install MetaMask (or another EVM wallet) to play.");
   await eip1193.request({ method: "eth_requestAccounts" });
   await ensureSepolia(eip1193);
