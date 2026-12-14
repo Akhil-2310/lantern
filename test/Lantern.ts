@@ -11,7 +11,7 @@ import { Lantern, LanternFaucet, MockConfidentialUSDC } from "../types";
  * The tests play real games: both crews' orders are encrypted client-side, each crew reads its
  * private report with user decryption, every round's public outcome goes through public decryption
  * with KMS proofs, and stakes move in a local stand-in for Zama's Sepolia cUSDC (an
- * ERC7984ERC20Wrapper). The debugger is used only as a test oracle, to read the real chest, which
+ * ERC7984ERC20Wrapper). The debugger is used only as a test oracle, to read where the treasure is buried, which
  * is hidden from both players.
  */
 
@@ -28,7 +28,9 @@ const HOME: [Pos, Pos] = [
   { x: 0, y: 6 },
   { x: 6, y: 0 },
 ];
-const CHESTS: Pos[] = [0, 1, 2, 3].map((i) => ({ x: i & 1 ? 4 : 2, y: i & 2 ? 4 : 2 }));
+/** The 8 cells around the shrine where the treasure can be buried (Lantern.treasureSpot). */
+const SPOTS: Pos[] = [2, 3, 4, 2, 4, 2, 3, 4].map((x, i) => ({ x, y: [2, 2, 2, 3, 3, 4, 4, 4][i] }));
+const key = (p: Pos) => `${p.x},${p.y}`;
 const isStreet = (p: Pos) => p.x >= 0 && p.y >= 0 && p.x < 7 && p.y < 7 && !(p.x % 2 === 1 && p.y % 2 === 1);
 const dist = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 const district = (p: Pos) => (p.x >> 2) | ((p.y >> 2) << 1);
@@ -161,17 +163,22 @@ describe("Lantern", function () {
       myRoll: await u8(9),
       theirRoll: await u8(10),
       decoys: await u8(11),
+      near: await u8(12),
     };
   }
 
-  async function realChest(id: bigint) {
+  /** Test oracle only: where the treasure is buried. */
+  async function treasure(id: bigint): Promise<Pos> {
     const r = await game.getReplayHandles(id);
-    return Number(await fhevm.debugger.decryptEuint(FhevmType.euint8, r.realChest));
+    return {
+      x: Number(await fhevm.debugger.decryptEuint(FhevmType.euint8, r.treasureX)),
+      y: Number(await fhevm.debugger.decryptEuint(FhevmType.euint8, r.treasureY)),
+    };
   }
 
-  /** Walk crew 0 to the real chest while crew 1 waits at home. Returns the chest cell. */
+  /** Walk crew 0 to the treasure and dig it up while crew 1 waits at home. Returns the spot. */
   async function grabTreasure(id: bigint) {
-    const target = CHESTS[await realChest(id)];
+    const target = await treasure(id);
     let pos = HOME[0];
     while (pos.x !== target.x || pos.y !== target.y) {
       pos = stepToward(pos, target, 2);
@@ -236,16 +243,18 @@ describe("Lantern", function () {
       await expect(fhevm.publicDecrypt([h0[0]])).to.be.rejected;
     });
 
-    it("hides the real chest from everyone, and draws it from onchain randomness", async function () {
-      const seen = new Set<number>();
+    it("buries the treasure at a random spot by the shrine, hidden from everyone", async function () {
+      const seen = new Set<string>();
       for (let i = 0; i < 8; i++) {
         const id = await startGame();
-        const c = await realChest(id);
-        expect(c).to.be.within(0, 3);
-        seen.add(c);
-        const h = (await game.getReplayHandles(id)).realChest;
-        await expect(fhevm.publicDecrypt([h])).to.be.rejected;
-        await expect(fhevm.userDecryptEuint(FhevmType.euint8, h, gameAddr, p0)).to.be.rejected;
+        const t = await treasure(id);
+        expect(SPOTS.map(key)).to.include(key(t));
+        seen.add(key(t));
+        const r = await game.getReplayHandles(id);
+        for (const h of [r.treasureX, r.treasureY]) {
+          await expect(fhevm.publicDecrypt([h])).to.be.rejected;
+          await expect(fhevm.userDecryptEuint(FhevmType.euint8, h, gameAddr, p0)).to.be.rejected;
+        }
       }
       expect(seen.size).to.be.greaterThan(1);
     });
@@ -289,7 +298,7 @@ describe("Lantern", function () {
       await expect(
         game.connect(outsider).sealOrders(id, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, "0x", "0x"),
       ).to.be.revertedWithCustomError(game, "NotAPlayer");
-      await time.increase(3 * 60 + 1);
+      await time.increase(91);
       await expect(seal(id, 1, HOME[1])).to.be.revertedWithCustomError(game, "DeadlinePassed");
     });
 
@@ -308,43 +317,45 @@ describe("Lantern", function () {
       await round(id, { x: 2, y: 4 }, { x: 4, y: 2 });
       const r0 = await report(id, 0);
       expect(r0.see).to.deep.eq({ x: 4, y: 2 }); // 2 apart
-      expect(r0.seeCarrying).to.eq((await report(id, 1)).carrying); // (4,2) may be the real chest
+      expect(r0.seeCarrying).to.eq((await report(id, 1)).carrying); // (4,2) may be the treasure's spot
       expect((await report(id, 1)).see).to.deep.eq({ x: 2, y: 4 });
     });
   });
 
-  // ------------------------------------------------------------------ chests & treasure
+  // ------------------------------------------------------------------ the buried treasure
 
-  describe("chests", function () {
-    it("opening a chest tells only the opener whether it held the treasure", async function () {
+  describe("treasure", function () {
+    it("each private report says how far that crew is from the treasure", async function () {
       const id = await startGame();
-      const real = await realChest(id);
-      const target = CHESTS[real];
-      // A fake chest whose path from the hideout does not cross the real one.
-      const path = (to: Pos) => {
-        const out: Pos[] = [];
-        for (let a = HOME[0]; a.x !== to.x || a.y !== to.y; ) out.push((a = stepToward(a, to, 2)));
-        return out;
-      };
-      const fake = CHESTS.filter((_, i) => i !== real).find((c) => path(c).every((p) => dist(p, target) > 0))!;
+      const t = await treasure(id);
+      expect((await report(id, 0)).near).to.eq(dist(HOME[0], t));
+      expect((await report(id, 1)).near).to.eq(dist(HOME[1], t));
+      const a = stepToward(HOME[0], t, 2);
+      await round(id, a, { x: 6, y: 2 });
+      expect((await report(id, 0)).near).to.eq(dist(a, t));
+      expect((await report(id, 1)).near).to.eq(dist({ x: 6, y: 2 }, t));
+    });
 
-      let a = HOME[0];
-      while (a.x !== fake.x || a.y !== fake.y) {
-        a = stepToward(a, fake, 2);
-        await round(id, a, HOME[1]);
-      }
+    it("standing on the spot digs it up; the rival later finds only an empty hole", async function () {
+      const id = await startGame();
+      const t = await grabTreasure(id);
       const r = await report(id, 0);
-      expect(r.chest).to.eq(1); // empty
-      expect(r.carrying).to.eq(false);
-
-      while (a.x !== target.x || a.y !== target.y) {
-        a = stepToward(a, target, 2);
-        await round(id, a, HOME[1]);
-      }
-      const r2 = await report(id, 0);
-      expect(r2.chest).to.eq(2);
-      expect(r2.carrying).to.eq(true);
+      expect(r.chest).to.eq(2);
+      expect(r.carrying).to.eq(true);
+      expect(r.near).to.eq(0);
       expect((await report(id, 1)).carrying).to.eq(false);
+
+      // Crew 0 heads home slowly; crew 1 goes to dig at the same spot.
+      let a = t;
+      let b = HOME[1];
+      while (b.x !== t.x || b.y !== t.y) {
+        a = stepToward(a, HOME[0], 1);
+        b = stepToward(b, t, 2);
+        await round(id, a, b);
+      }
+      const r1 = await report(id, 1);
+      expect(r1.chest).to.eq(1);
+      expect(r1.carrying).to.eq(false);
     });
 
     it("slows the carrier to 1 cell per round", async function () {
@@ -360,14 +371,14 @@ describe("Lantern", function () {
       expect((await report(id, 0)).pos).to.deep.eq(ok);
     });
 
-    it("every second round, the beacon shows the treasure's district (5 while in the vault)", async function () {
+    it("every second round, the beacon shows the treasure's district (5 while still buried)", async function () {
       const id = await startGame();
       await round(id, HOME[0], HOME[1]);
       await round(id, HOME[0], HOME[1]);
       expect((await pending(id)).beacon).to.eq(5);
 
       const at = await grabTreasure(id);
-      // Wait at the chest until an even round resolves, then read the beacon.
+      // Wait at the spot until an even round resolves, then read the beacon.
       do await round(id, at, HOME[1]);
       while ((await game.getGame(id)).round % 2n !== 0n);
       expect((await pending(id)).beacon).to.eq(district(at) + 1);
@@ -473,7 +484,7 @@ describe("Lantern", function () {
       const id = await startGame();
       await seal(id, 0, { x: 0, y: 4 });
       await expect(game.claimTimeout(id, "0x", "0x")).to.be.revertedWithCustomError(game, "DeadlineNotReached");
-      await time.increase(3 * 60 + 1);
+      await time.increase(91);
       await (await game.claimTimeout(id, "0x", "0x")).wait();
       let g = await game.getGame(id);
       expect(g.strikes1).to.eq(1);
@@ -482,7 +493,7 @@ describe("Lantern", function () {
       expect((await report(id, 1)).pos).to.deep.eq(HOME[1]);
 
       await seal(id, 0, { x: 0, y: 2 }); // publishes round 1 too
-      await time.increase(3 * 60 + 1);
+      await time.increase(91);
       await (await game.claimTimeout(id, "0x", "0x")).wait();
       g = await game.getGame(id);
       expect(g.phase).to.eq(Phase.Finished);
@@ -505,7 +516,7 @@ describe("Lantern", function () {
 
       const r = await game.getReplayHandles(id);
       const handles = [
-        ...new Set([...r.x0, ...r.y0, ...r.a0, ...r.x1, ...r.y1, ...r.a1, ...r.rolls0, ...r.holders, r.realChest]),
+        ...new Set([...r.x0, ...r.y0, ...r.a0, ...r.x1, ...r.y1, ...r.a1, ...r.rolls0, ...r.holders, r.treasureX, r.treasureY]),
       ];
       const dec = await fhevm.publicDecrypt(handles);
       const n = (hs: readonly string[]) => hs.map((h) => Number(dec.clearValues[h]));
@@ -514,7 +525,8 @@ describe("Lantern", function () {
       expect(n(r.a0).slice(0, 2)).to.deep.eq([0, Act.Scan]);
       expect(n(r.a1).slice(0, 2)).to.deep.eq([0, Act.Decoy]);
       expect(n(r.x1)).to.have.length(11);
-      expect(Number(dec.clearValues[r.realChest])).to.be.within(0, 3);
+      const t = { x: Number(dec.clearValues[r.treasureX]), y: Number(dec.clearValues[r.treasureY]) };
+      expect(SPOTS.map(key)).to.include(key(t));
       expect(await game.verifyReplay(handles, dec.abiEncodedClearValues, dec.decryptionProof)).to.eq(true);
     });
   });

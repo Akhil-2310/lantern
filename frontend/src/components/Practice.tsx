@@ -3,16 +3,15 @@
 import { useCallback, useRef, useState } from "react";
 import type { CityFx } from "./CityMap";
 import { Playfield, type FeedItem, type PlayModel, type Stage } from "./Playfield";
-import type { ChestState } from "../game/City3D";
 import { decide, learn, newBrain, newSim, playRound, type Outcome, type Report } from "../lib/engine";
-import { CREWS, HOME, chestAt, type ActId, type Crew, type Pos, type RoundIntel } from "../lib/game";
+import { CREWS, HOME, dist, spotStates, type ActId, type Crew, type Pos, type RoundIntel } from "../lib/game";
 import { narrate } from "../lib/narrate";
 
 const ME: Crew = 0;
 const AI: Crew = 1;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const startReport = (crew: Crew): Report => ({
+const startReport = (crew: Crew, treasure: Pos): Report => ({
   pos: { ...HOME[crew] },
   carrying: false,
   see: null,
@@ -23,20 +22,21 @@ const startReport = (crew: Crew): Report => ({
   myRoll: 0,
   theirRoll: 0,
   decoys: 2,
+  near: dist(HOME[crew], treasure),
 });
 
 export function Practice({ onExit }: { onExit: () => void }) {
   const fx = useRef<CityFx | null>(null);
   const sim = useRef(newSim());
   const brain = useRef(newBrain(AI));
-  const aiReport = useRef<Report>(startReport(AI));
+  const aiReport = useRef<Report>(startReport(AI, sim.current.treasure));
 
-  const [report, setReport] = useState<Report>(startReport(ME));
+  const [report, setReport] = useState<Report>(() => startReport(ME, sim.current.treasure));
+  const [history, setHistory] = useState<Report[]>(() => [startReport(ME, sim.current.treasure)]);
   const [reportRound, setReportRound] = useState(0);
   const [intel, setIntel] = useState<RoundIntel[]>([]);
-  const [chests, setChests] = useState<ChestState[]>(["closed", "closed", "closed", "closed"]);
   const [beacon, setBeacon] = useState<PlayModel["beacon"]>(null);
-  const [feed, setFeed] = useState<FeedItem[]>([{ round: 1, icon: "🌆", text: "The city wakes up. Four chests wait around the vault. Only one is real." }]);
+  const [feed, setFeed] = useState<FeedItem[]>([{ round: 1, icon: "🌲", text: "Night falls on the forest. One treasure is buried somewhere around the shrine. Your report tells you how far it is." }]);
   const [stage, setStage] = useState<Stage>({ kind: "plan" });
   const [round, setRound] = useState(1);
   const [replay, setReplay] = useState<PlayModel["replay"]>(null);
@@ -51,7 +51,7 @@ export function Practice({ onExit }: { onExit: () => void }) {
       setStage({ kind: "waiting", label: `${CREWS[AI].name} is planning…`, detail: "Their orders are sealed too. Neither of you can react to the other." });
       const aiOrder = decide(brain.current, aiReport.current, r);
       await sleep(900);
-      setStage({ kind: "busy", label: "Resolving the round…", detail: "Moves, chests, tackles, scans and the beacon are computed on encrypted data." });
+      setStage({ kind: "busy", label: "Resolving the round…", detail: "Moves, digs, tackles, scans and the beacon are computed on encrypted data." });
       const { reports, outcome } = playRound(sim.current, [
         { to, action },
         { to: aiOrder.to, action: aiOrder.action },
@@ -69,10 +69,7 @@ export function Practice({ onExit }: { onExit: () => void }) {
   function applyRound(r: number, mine: Report, o: Outcome, action: ActId, prev: Report) {
     const { feed: items, intel: i } = narrate({ round: r, me: ME, report: mine, prev, action, beacon: o.beacon, fx: fx.current });
     const f = fx.current;
-    if (mine.chest) {
-      const c = chestAt(mine.pos);
-      setChests((cs) => cs.map((s, k) => (k === c ? (mine.chest === 2 ? "looted" : "empty") : s)) as ChestState[]);
-    }
+    setHistory((h) => [...h, mine]);
     if (o.beacon) setBeacon({ district: o.beacon - 1, round: r });
     setIntel((xs) => [...xs, i]);
     setReport(mine);
@@ -89,7 +86,7 @@ export function Practice({ onExit }: { onExit: () => void }) {
           result === "win"
             ? "You brought the treasure home. In a real game the cUSDC pot is yours."
             : result === "loss"
-              ? `${CREWS[AI].name} got the treasure to their hideout.`
+              ? `${CREWS[AI].name} got the treasure back to their camp.`
               : "Ten rounds passed without an extraction. Stakes are refunded.",
       });
       say([{ round: r, icon: result === "win" ? "🏆" : result === "loss" ? "🚨" : "🤝", text: result === "win" ? "Extraction! You win." : result === "loss" ? `${CREWS[AI].name} extracted.` : "Sundown. It's a draw.", tone: result === "win" ? "good" : "bad" }]);
@@ -102,7 +99,7 @@ export function Practice({ onExit }: { onExit: () => void }) {
   const liftFog = () =>
     setReplay({
       trails: sim.current.trail,
-      realChest: sim.current.realChest,
+      treasure: sim.current.treasure,
       rolls: sim.current.log.map((l) => l.rolls),
       holders: sim.current.log.map((l) => l.holder),
       verified: null,
@@ -120,7 +117,8 @@ export function Practice({ onExit }: { onExit: () => void }) {
     report: reportRound ? report : null,
     reportRound,
     intel,
-    chests,
+    spots: spotStates(history),
+    near: report.carrying ? null : report.near,
     beacon,
     rivalName: CREWS[AI].name,
     stage,

@@ -3,7 +3,7 @@
 import {
   Act,
   CARRY_SPEED,
-  CHESTS,
+  SPOTS,
   DECOY_ROUNDS,
   DECOYS,
   HOME,
@@ -11,11 +11,11 @@ import {
   SIGHT,
   SPEED,
   UNSEEN,
-  chestAt,
   dist,
   districtOf,
   isStreet,
   key,
+  possibleSpots,
   reachable,
   same,
   streets,
@@ -31,21 +31,22 @@ export type Report = {
   see: Pos | null;
   seeCarrying: boolean;
   scan: number; // 0 none, else district + 1
-  chest: number; // 0 none, 1 empty, 2 took the treasure
+  chest: number; // dig result: 0 nothing, 1 the spot was already dug empty, 2 you dug up the treasure
   tackle: number; // 0 none, 1 won, 2 lost
   myRoll: number;
   theirRoll: number;
   decoys: number;
+  near: number; // how far you stand from the buried treasure
 };
 
-/** The public outcome of a round. status: 0 running, 1 crew 0 wins, 2 crew 1 wins, 3 draw. beacon: 0 none, 1..4 district + 1, 5 in the vault. */
+/** The public outcome of a round. status: 0 running, 1 crew 0 wins, 2 crew 1 wins, 3 draw. beacon: 0 none, 1..4 district + 1, 5 still buried. */
 export type Outcome = { status: number; beacon: number };
 
 export type Sim = {
   round: number;
   pos: [Pos, Pos];
   holder: 0 | 1 | 2;
-  realChest: number;
+  treasure: Pos;
   decoys: [number, number];
   decoyDistrict: [number, number];
   decoyTtl: [number, number];
@@ -55,12 +56,12 @@ export type Sim = {
   log: { round: number; rolls: [number, number]; holder: number }[];
 };
 
-export function newSim(realChest = Math.floor(Math.random() * 4)): Sim {
+export function newSim(treasure: Pos = SPOTS[Math.floor(Math.random() * SPOTS.length)]): Sim {
   return {
     round: 1,
     pos: [{ ...HOME[0] }, { ...HOME[1] }],
     holder: 0,
-    realChest,
+    treasure,
     decoys: [DECOYS, DECOYS],
     decoyDistrict: [0, 0],
     decoyTtl: [0, 0],
@@ -78,10 +79,10 @@ function move(s: Sim, me: Crew, to: Pos, action: ActId) {
   const carrying = s.holder === me + 1;
   const speed = carrying ? CARRY_SPEED : SPEED;
   if (isStreet(to) && dist(to, s.pos[me]) <= speed) s.pos[me] = { ...to };
-  const c = chestAt(s.pos[me]);
-  const takes = c >= 0 && c === s.realChest && s.holder === 0;
+  const onSpot = same(s.pos[me], s.treasure);
+  const takes = onSpot && s.holder === 0;
   if (takes) s.holder = (me + 1) as 1 | 2;
-  s.chest[me] = takes ? 2 : c >= 0 ? 1 : 0;
+  s.chest[me] = takes ? 2 : onSpot ? 1 : 0;
   if (action === Act.Decoy && s.decoys[me] > 0) {
     s.decoys[me] -= 1;
     s.decoyDistrict[me] = districtOf(s.pos[me]);
@@ -121,6 +122,7 @@ export function playRound(s: Sim, orders: [{ to: Pos; action: ActId }, { to: Pos
       myRoll: rolls[me],
       theirRoll: rolls[them],
       decoys: s.decoys[me],
+      near: dist(s.pos[me], s.treasure),
     };
   }) as [Report, Report];
 
@@ -143,18 +145,17 @@ export function playRound(s: Sim, orders: [{ to: Pos; action: ActId }, { to: Pos
 /** Memory the AI keeps between rounds, built only from its own reports and public outcomes. */
 export type Brain = {
   me: Crew;
-  opened: number[]; // chests it has opened
+  readings: { pos: Pos; near: number }[]; // every distance-to-treasure reading so far
   rivalSeen: { pos: Pos; round: number; carrying: boolean } | null;
-  beacon: { district: number; round: number } | null; // 0..3, or 4 = vault
-  treasureOut: boolean; // the beacon said it left the vault, or I opened the real one
+  beacon: { district: number; round: number } | null; // 0..3, or 4 = still buried
+  treasureOut: boolean; // the beacon said it was dug up, I hold it, or I found the hole empty
 };
 
-export const newBrain = (me: Crew): Brain => ({ me, opened: [], rivalSeen: null, beacon: null, treasureOut: false });
+export const newBrain = (me: Crew): Brain => ({ me, readings: [], rivalSeen: null, beacon: null, treasureOut: false });
 
 export function learn(b: Brain, r: Report, o: Outcome, round: number) {
-  const c = chestAt(r.pos);
-  if (c >= 0 && !b.opened.includes(c)) b.opened.push(c);
-  if (r.carrying) b.treasureOut = true;
+  b.readings.push({ pos: r.pos, near: r.near });
+  if (r.carrying || r.chest === 1) b.treasureOut = true;
   if (r.see) b.rivalSeen = { pos: r.see, round, carrying: r.seeCarrying };
   if (o.beacon) {
     b.beacon = { district: o.beacon - 1, round };
@@ -210,10 +211,10 @@ export function decide(b: Brain, r: Report, round: number): { to: Pos; action: A
     return { to: stepToward(r.pos, isStreet(guard) ? guard : rivalHome, speed), action: Act.Scan };
   }
 
-  // Treasure still in the vault: open the nearest unopened chest, bumping the rival if it is close.
-  const left = CHESTS.map((c, i) => ({ c, i })).filter(({ i }) => !b.opened.includes(i));
+  // Treasure still buried: head for the nearest spot that fits every distance reading so far.
+  const left = possibleSpots(b.readings);
   const goal = left.length
-    ? left.reduce((a, z) => ((field(z.c).get(key(r.pos)) ?? 99) < (field(a.c).get(key(r.pos)) ?? 99) ? z : a)).c
+    ? left.reduce((a, z) => ((field(z).get(key(r.pos)) ?? 99) < (field(a).get(key(r.pos)) ?? 99) ? z : a))
     : streets()[Math.floor(Math.random() * streets().length)];
   const to = stepToward(r.pos, goal, speed);
   if (seen && dist(seen.pos, to) <= 1) return { to, action: Act.Tackle };

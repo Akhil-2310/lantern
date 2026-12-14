@@ -5,8 +5,8 @@
  *
  * Crew 0 is the deployer (PRIVATE_KEY). Crew 1 is a fresh throwaway wallet funded with a little
  * Sepolia ETH by the deployer. Both claim cUSDC from the faucet, approve the game, and stake.
- * Crew 0 opens chests until it finds the treasure (read from its private, user-decrypted report)
- * and carries it home; crew 1 holds at its hideout. Every round's outcome goes through public
+ * Crew 0 follows the distance-to-treasure readings in its private, user-decrypted report, digs the
+ * treasure up and carries it home; crew 1 holds at its camp. Every round's outcome goes through public
  * decryption with KMS proofs, and the finished game's replay is verified onchain.
  */
 import { FhevmType } from "@fhevm/hardhat-plugin";
@@ -21,7 +21,8 @@ const HOME: [Pos, Pos] = [
   { x: 0, y: 6 },
   { x: 6, y: 0 },
 ];
-const CHESTS: Pos[] = [0, 1, 2, 3].map((i) => ({ x: i & 1 ? 4 : 2, y: i & 2 ? 4 : 2 }));
+const SPOTS: Pos[] = [2, 3, 4, 2, 4, 2, 3, 4].map((x, i) => ({ x, y: [2, 2, 2, 3, 3, 4, 4, 4][i] }));
+const dist = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 const isStreet = (p: Pos) => p.x >= 0 && p.y >= 0 && p.x < 7 && p.y < 7 && !(p.x % 2 === 1 && p.y % 2 === 1);
 
 function stepToward(from: Pos, to: Pos, speed: number): Pos {
@@ -110,7 +111,7 @@ async function main() {
   log(`created game #${id}`);
   await (await game.connect(w1).joinGame(id, FEES)).wait();
   await until(() => game.getGame(id), (v) => Number(v.phase) === 2, "game to start");
-  log(`crew 1 joined: stakes in, real chest rolled onchain`);
+  log(`crew 1 joined: stakes in, treasure buried by onchain randomness`);
 
   async function pending() {
     const g = await game.getGame(id);
@@ -127,7 +128,8 @@ async function main() {
     const y = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[1], addr, s), "user decrypt"));
     const carrying = await retry(() => fhevm.userDecryptEbool(h[2], addr, s), "user decrypt");
     const chest = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[7], addr, s), "user decrypt"));
-    return { pos: { x, y }, carrying, chest };
+    const near = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[12], addr, s), "user decrypt"));
+    return { pos: { x, y }, carrying, chest, near };
   }
 
   async function seal(crew: number, to: Pos, action = 0) {
@@ -144,9 +146,12 @@ async function main() {
 
   let me = HOME[0];
   let carrying = false;
-  const toOpen = [...CHESTS];
+  const start = await report(0);
+  const readings = [{ pos: start.pos, near: start.near }];
+  log(`crew 0 private report: the treasure is ${start.near} steps away`);
   for (let round = 1; round <= 10; round++) {
-    const goal = carrying ? HOME[0] : toOpen[0];
+    const left = SPOTS.filter((sp) => readings.every((r) => dist(r.pos, sp) === r.near));
+    const goal = carrying ? HOME[0] : left.reduce((a, b) => (dist(me, b) < dist(me, a) ? b : a));
     const to = stepToward(me, goal, carrying ? 1 : 2);
     const a = await seal(0, to);
     if (a.rev.status) break;
@@ -157,9 +162,9 @@ async function main() {
     const out = await pending();
     log(`  public outcome: status=${out.status} beacon=${out.beacon} (revealPending=${g.revealPending})`);
     const r = await report(0);
-    log(`  crew 0 private report: at (${r.pos.x},${r.pos.y}) carrying=${r.carrying} chest=${r.chest}`);
+    log(`  crew 0 private report: at (${r.pos.x},${r.pos.y}) carrying=${r.carrying} dig=${r.chest} near=${r.near}`);
     me = r.pos;
-    if (r.chest) toOpen.splice(toOpen.findIndex((c) => c.x === me.x && c.y === me.y), 1);
+    readings.push({ pos: r.pos, near: r.near });
     carrying = r.carrying;
     if (out.status) {
       await (await game.connect(p0).revealRound(id, out.clear, out.proof, FEES)).wait();
@@ -172,14 +177,14 @@ async function main() {
   log(`game over: phase=${g.phase} endReason=${g.endReason} winner=${g.winner}`);
 
   const r = await game.getReplayHandles(id);
-  const all = [...new Set<string>([...r.x0, ...r.y0, ...r.x1, ...r.y1, ...r.rolls0, ...r.rolls1, ...r.holders, r.realChest])];
+  const all = [...new Set<string>([...r.x0, ...r.y0, ...r.x1, ...r.y1, ...r.rolls0, ...r.rolls1, ...r.holders, r.treasureX, r.treasureY])];
   // Decrypt in batches of 10: the relayer is much faster with small requests; each batch has its own proof.
   const chunks: string[][] = [];
   for (let i = 0; i < all.length; i += 10) chunks.push(all.slice(i, i + 10));
   const parts = await Promise.all(chunks.map((c) => retry(() => fhevm.publicDecrypt(c), "replay decrypt")));
   const values: Record<string, unknown> = Object.assign({}, ...parts.map((p) => p.clearValues));
   const trail = r.x0.map((h: string, i: number) => `(${values[h]},${values[r.y0[i]]})`).join(" ");
-  log(`replay: crew 0 trail ${trail}; real chest = ${values[r.realChest]}`);
+  log(`replay: crew 0 trail ${trail}; treasure buried at (${values[r.treasureX]},${values[r.treasureY]})`);
   const oks = await Promise.all(parts.map((p, i) => game.verifyReplay(chunks[i], p.abiEncodedClearValues, p.decryptionProof)));
   log(`replay verified onchain: ${oks.every(Boolean)}`);
 }

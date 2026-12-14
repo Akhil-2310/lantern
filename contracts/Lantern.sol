@@ -5,17 +5,18 @@ import {FHE, ebool, euint8, euint64, externalEuint8} from "@fhevm/solidity/lib/F
 import {ZamaEthereumConfig} from "@fhevm/solidity/config/ZamaConfig.sol";
 import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984.sol";
 
-/// @title Lantern: an encrypted treasure hunt through a city at night
-/// @notice Two crews sneak through a 7x7 city to four chests around the central vault. Only one chest
-/// holds the treasure, and only the player who opens it learns which. Bring it back to your hideout
-/// to win the pot. Positions, orders, chest contents, who carries the treasure, scans, decoys and
-/// tackle dice are all encrypted onchain with Zama FHE. Each player can decrypt only their own report.
+/// @title Lantern: an encrypted treasure hunt through a forest at night
+/// @notice Two crews sneak through a 7x7 forest. Onchain randomness buries one treasure at a secret
+/// spot around the old shrine in the middle. Each round your private report tells you how far you are
+/// from it; stand on the spot to dig it up, then carry it back to your camp to win the pot. Positions,
+/// orders, the treasure's spot, who carries it, scans, decoys and tackle dice are all encrypted onchain
+/// with Zama FHE. Each player can decrypt only their own report.
 ///
-/// Board: x and y in [0, 7). Cells where both x and y are odd are buildings (impassable).
+/// Board: x and y in [0, 7). Cells where both x and y are odd are thickets (impassable).
 /// Distances are Chebyshev (a move of 1 reaches the 8 surrounding cells).
-/// Districts: 0 = Docks (NW), 1 = Uptown (NE), 2 = Market (SW), 3 = Old Town (SE).
-/// Crew 0 hides out at (0, 6) in the Market; crew 1 at (6, 0) in Uptown.
-/// Chests sit at the four corners of the central vault: (2, 2), (4, 2), (2, 4), (4, 4).
+/// Districts: 0 = Lakeside (NW), 1 = Pinewood (NE), 2 = Mossy Hollow (SW), 3 = Ridge (SE).
+/// Crew 0 camps at (0, 6) in Mossy Hollow; crew 1 at (6, 0) in Pinewood.
+/// The treasure is buried on one of the 8 open cells around the shrine at (3, 3).
 ///
 /// A round: both players seal an encrypted move (up to 2 cells, 1 while carrying the treasure) and
 /// one encrypted action (none, scan, tackle, decoy). Each move is applied when it is sealed, and the
@@ -27,7 +28,7 @@ contract Lantern is ZamaEthereumConfig {
     // ---------------------------------------------------------------- constants
 
     uint8 public constant SIZE = 7;
-    uint8 public constant CHESTS = 4;
+    uint8 public constant SPOTS = 8;
     uint8 public constant MAX_ROUNDS = 10;
     uint8 public constant SPEED = 2;
     uint8 public constant CARRY_SPEED = 1;
@@ -37,7 +38,7 @@ contract Lantern is ZamaEthereumConfig {
     uint8 public constant MAX_STRIKES = 2;
     /// @dev 1 cUSDC (6 decimals).
     uint64 public constant STAKE = 1_000_000;
-    uint64 public constant TURN_TIMEOUT = 3 minutes;
+    uint64 public constant TURN_TIMEOUT = 90 seconds;
 
     uint8 public constant ACT_NONE = 0;
     uint8 public constant ACT_SCAN = 1;
@@ -77,11 +78,12 @@ contract Lantern is ZamaEthereumConfig {
         euint8 seeY;
         ebool seeCarrying; // opponent carries the treasure (only true when seen)
         euint8 scan; // 0 = no scan, else the opponent's district + 1 (a decoy can fake it)
-        euint8 chest; // 0 = no chest here, 1 = empty chest, 2 = you took the treasure
+        euint8 chest; // 0 = nothing, 1 = you dug the spot but it was already taken, 2 = you dug up the treasure
         euint8 tackle; // 0 = no contest, 1 = you won, 2 = you lost
         euint8 myRoll; // dice of the last contest (0 if none)
         euint8 theirRoll;
         euint8 decoys; // decoys left
+        euint8 near; // distance (Chebyshev) from you to the treasure's spot
     }
 
     struct Crew {
@@ -100,7 +102,8 @@ contract Lantern is ZamaEthereumConfig {
         uint64 deadline;
         address winner;
         EndReason endReason;
-        euint8 realChest; // 0..3, which chest holds the treasure
+        euint8 treasureX; // the buried treasure's spot (random, secret)
+        euint8 treasureY;
         euint8 holder; // IN_VAULT, or crew index + 1
         euint64 pot;
         // Public outcome of the last resolved round, awaiting its decryption proof
@@ -169,8 +172,8 @@ contract Lantern is ZamaEthereumConfig {
         emit GameCreated(gameId, msg.sender);
     }
 
-    /// @notice Join an open game as crew 1 and stake `STAKE` cUSDC. Onchain randomness picks the
-    /// real chest; nobody can read it.
+    /// @notice Join an open game as crew 1 and stake `STAKE` cUSDC. Onchain randomness buries the
+    /// treasure; nobody can read where.
     function joinGame(uint256 gameId) external {
         Game storage g = _games[gameId];
         if (g.phase != Phase.Open) revert WrongPhase();
@@ -179,9 +182,20 @@ contract Lantern is ZamaEthereumConfig {
         c[1].player = msg.sender;
         c[1].staked = _collect(g, msg.sender);
 
-        g.realChest = FHE.randEuint8(CHESTS);
+        euint8 spot = FHE.randEuint8(SPOTS);
+        euint8 tx_ = FHE.asEuint8(0);
+        euint8 ty_ = FHE.asEuint8(0);
+        for (uint8 i = 0; i < SPOTS; i++) {
+            (uint8 sx, uint8 sy) = treasureSpot(i);
+            ebool pick = FHE.eq(spot, i);
+            tx_ = FHE.select(pick, FHE.asEuint8(sx), tx_);
+            ty_ = FHE.select(pick, FHE.asEuint8(sy), ty_);
+        }
+        g.treasureX = tx_;
+        g.treasureY = ty_;
         g.holder = FHE.asEuint8(IN_VAULT);
-        FHE.allowThis(g.realChest);
+        FHE.allowThis(g.treasureX);
+        FHE.allowThis(g.treasureY);
         FHE.allowThis(g.holder);
 
         for (uint8 i = 0; i < 2; i++) {
@@ -199,6 +213,7 @@ contract Lantern is ZamaEthereumConfig {
             r.myRoll = FHE.asEuint8(0);
             r.theirRoll = FHE.asEuint8(0);
             r.decoys = FHE.asEuint8(DECOYS);
+            r.near = _dist(r.x, r.y, g.treasureX, g.treasureY);
             c[i].decoyDistrict = FHE.asEuint8(0);
             c[i].decoyTtl = FHE.asEuint8(0);
             FHE.allowThis(c[i].decoyDistrict);
@@ -227,7 +242,7 @@ contract Lantern is ZamaEthereumConfig {
 
     /// @notice Seal this round's orders. Both the target cell and the action are encrypted.
     /// An illegal move (too far, off the map, into a building) silently becomes "stay": the contract
-    /// never reverts on a secret, so nothing leaks. Landing on a chest opens it.
+    /// never reverts on a secret, so nothing leaks. Landing on the treasure's spot digs it up.
     /// @param encX / encY  target cell (up to `SPEED` away, `CARRY_SPEED` while carrying).
     /// @param encAction  0 none, 1 scan, 2 tackle, 3 decoy.
     /// @param revealCleartexts / revealProof  KMS public decryption of the last round's outcome
@@ -333,8 +348,8 @@ contract Lantern is ZamaEthereumConfig {
     }
 
     /// @notice A crew's private report, in this order: x, y, carrying, seeX, seeY, seeCarrying,
-    /// scan, chest, tackle, myRoll, theirRoll, decoys. Only that crew can decrypt it.
-    function getReportHandles(uint256 gameId, uint8 crew) external view returns (bytes32[12] memory h) {
+    /// scan, chest (dig result), tackle, myRoll, theirRoll, decoys, near. Only that crew can decrypt it.
+    function getReportHandles(uint256 gameId, uint8 crew) external view returns (bytes32[13] memory h) {
         Report storage r = _reports[gameId][crew];
         h = [
             FHE.toBytes32(r.x),
@@ -348,7 +363,8 @@ contract Lantern is ZamaEthereumConfig {
             FHE.toBytes32(r.tackle),
             FHE.toBytes32(r.myRoll),
             FHE.toBytes32(r.theirRoll),
-            FHE.toBytes32(r.decoys)
+            FHE.toBytes32(r.decoys),
+            FHE.toBytes32(r.near)
         ];
     }
 
@@ -377,7 +393,8 @@ contract Lantern is ZamaEthereumConfig {
             bytes32[] memory rolls0,
             bytes32[] memory rolls1,
             bytes32[] memory holders,
-            bytes32 realChest
+            bytes32 treasureX,
+            bytes32 treasureY
         )
     {
         (x0, y0, a0) = _trailHandles(gameId, 0);
@@ -391,7 +408,8 @@ contract Lantern is ZamaEthereumConfig {
             rolls1[i] = FHE.toBytes32(_rolls1[gameId][i]);
             holders[i] = FHE.toBytes32(_holders[gameId][i]);
         }
-        realChest = FHE.toBytes32(_games[gameId].realChest);
+        treasureX = FHE.toBytes32(_games[gameId].treasureX);
+        treasureY = FHE.toBytes32(_games[gameId].treasureY);
     }
 
     /// @notice Check a replay's cleartexts against the KMS signatures without sending a transaction.
@@ -408,15 +426,16 @@ contract Lantern is ZamaEthereumConfig {
         return crew == 0 ? (0, 6) : (6, 0);
     }
 
-    /// @notice Chest cells, around the central vault at (3, 3).
-    function chest(uint8 i) public pure returns (uint8 x, uint8 y) {
-        x = (i & 1) == 0 ? 2 : 4;
-        y = (i & 2) == 0 ? 2 : 4;
+    /// @notice The 8 cells where the treasure can be buried: the ring around the shrine at (3, 3).
+    function treasureSpot(uint8 i) public pure returns (uint8 x, uint8 y) {
+        uint8[8] memory xs = [2, 3, 4, 2, 4, 2, 3, 4];
+        uint8[8] memory ys = [2, 2, 2, 3, 3, 4, 4, 4];
+        return (xs[i], ys[i]);
     }
 
     // ================================================================ internals: a round
 
-    /// @dev Apply one crew's sealed move, open a chest it lands on, and plant a decoy if asked.
+    /// @dev Apply one crew's sealed move, dig if it lands on the treasure's spot, and plant a decoy if asked.
     function _move(uint256 gameId, Game storage g, uint8 me, euint8 x, euint8 y, euint8 action) internal {
         Report storage r = _reports[gameId][me];
         Crew storage crew = _crews[gameId][me];
@@ -428,20 +447,12 @@ contract Lantern is ZamaEthereumConfig {
         r.x = FHE.select(legal, x, r.x);
         r.y = FHE.select(legal, y, r.y);
 
-        // Open a chest on the new cell. Only the real one, still sealed, gives the treasure.
-        ebool onChest = FHE.asEbool(false);
-        ebool takes = FHE.asEbool(false);
-        ebool vaultSealed = FHE.eq(g.holder, IN_VAULT);
-        for (uint8 i = 0; i < CHESTS; i++) {
-            (uint8 cx, uint8 cy) = chest(i);
-            ebool here = _onPoint(r.x, r.y, cx, cy);
-            onChest = FHE.or(onChest, here);
-            takes = FHE.or(takes, FHE.and(here, FHE.eq(g.realChest, i)));
-        }
-        takes = FHE.and(takes, vaultSealed);
+        // Dig: standing on the treasure's spot while it's still buried takes it.
+        ebool onSpot = FHE.and(FHE.eq(r.x, g.treasureX), FHE.eq(r.y, g.treasureY));
+        ebool takes = FHE.and(onSpot, FHE.eq(g.holder, IN_VAULT));
         g.holder = FHE.select(takes, mine, g.holder);
         FHE.allowThis(g.holder);
-        r.chest = FHE.select(takes, FHE.asEuint8(2), FHE.select(onChest, FHE.asEuint8(1), FHE.asEuint8(0)));
+        r.chest = FHE.select(takes, FHE.asEuint8(2), FHE.select(onSpot, FHE.asEuint8(1), FHE.asEuint8(0)));
 
         // Decoy: plant a false signal in the current district for a few rounds.
         ebool decoy = FHE.and(FHE.eq(action, ACT_DECOY), FHE.gt(r.decoys, 0));
@@ -502,7 +513,7 @@ contract Lantern is ZamaEthereumConfig {
         euint8 otherwise = FHE.asEuint8(g.round >= MAX_ROUNDS ? STATUS_DRAW : STATUS_RUNNING);
         euint8 status = FHE.select(out0, FHE.asEuint8(1), FHE.select(out1, FHE.asEuint8(2), otherwise));
 
-        // 4. Beacon, every second round: the district the treasure appears in (5 if still in the vault).
+        // 4. Beacon, every second round: the district the treasure appears in (5 if still buried).
         euint8 beacon = FHE.asEuint8(0);
         if (g.round % 2 == 0) {
             beacon = FHE.select(
@@ -517,6 +528,7 @@ contract Lantern is ZamaEthereumConfig {
             c[i].decoyTtl = FHE.select(FHE.gt(c[i].decoyTtl, 0), FHE.sub(c[i].decoyTtl, 1), c[i].decoyTtl);
             FHE.allowThis(c[i].decoyTtl);
             Report storage me = _reports[gameId][i];
+            me.near = _dist(me.x, me.y, g.treasureX, g.treasureY);
             _trailX[gameId][i].push(me.x);
             _trailY[gameId][i].push(me.y);
             _trailAction[gameId][i].push(c[i].action);
@@ -626,7 +638,8 @@ contract Lantern is ZamaEthereumConfig {
             FHE.makePubliclyDecryptable(_rolls1[gameId][k]);
             FHE.makePubliclyDecryptable(_holders[gameId][k]);
         }
-        FHE.makePubliclyDecryptable(g.realChest);
+        FHE.makePubliclyDecryptable(g.treasureX);
+        FHE.makePubliclyDecryptable(g.treasureY);
     }
 
     // ================================================================ internals: helpers
@@ -645,7 +658,7 @@ contract Lantern is ZamaEthereumConfig {
     function _shareReport(uint256 gameId, uint8 i) internal {
         Report storage r = _reports[gameId][i];
         address p = _crews[gameId][i].player;
-        euint8[10] memory u = [r.x, r.y, r.seeX, r.seeY, r.scan, r.chest, r.tackle, r.myRoll, r.theirRoll, r.decoys];
+        euint8[11] memory u = [r.x, r.y, r.seeX, r.seeY, r.scan, r.chest, r.tackle, r.myRoll, r.theirRoll, r.decoys, r.near];
         for (uint256 k = 0; k < u.length; k++) {
             FHE.allowThis(u[k]);
             FHE.allow(u[k], p);

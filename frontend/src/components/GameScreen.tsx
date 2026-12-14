@@ -5,11 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import type { CityFx } from "./CityMap";
 import { Playfield, type FeedItem, type PlayModel, type Replay, type Stage } from "./Playfield";
-import type { ChestState } from "../game/City3D";
 import { LANTERN_ADDRESS, TOKEN_ADDRESS, errorText, send, shortAddr, type Wallet } from "../lib/chain";
 import type { Report } from "../lib/engine";
 import { ZERO_HANDLE, publicDecrypt, userDecrypt } from "../lib/fhe";
-import { CREWS, EndReason, HOME, Phase, UNSEEN, chestAt, parseGame, type ActId, type Crew, type GameState, type Pos, type RoundIntel } from "../lib/game";
+import { CREWS, EndReason, HOME, Phase, UNSEEN, parseGame, spotStates, type ActId, type Crew, type GameState, type Pos, type RoundIntel } from "../lib/game";
 import { loadMemory, readLantern, revealedRounds, saveMemory, type Revealed } from "../lib/history";
 import { narrate } from "../lib/narrate";
 import { withRetry } from "../lib/retry";
@@ -121,6 +120,7 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
         myRoll: n(9),
         theirRoll: n(10),
         decoys: n(11),
+        near: n(12),
       };
       setReport(rep);
       setReportOf(of);
@@ -186,14 +186,7 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
       .sort((a, b) => a.round - b.round);
   }, [memory, me, beaconOf]);
 
-  const chests: ChestState[] = useMemo(() => {
-    const s: ChestState[] = ["closed", "closed", "closed", "closed"];
-    for (const rep of Object.values(memory.reports)) {
-      const c = chestAt(rep.pos);
-      if (c >= 0 && rep.chest) s[c] = rep.chest === 2 ? "looted" : "empty";
-    }
-    return s;
-  }, [memory]);
+  const spots = useMemo(() => spotStates([...Object.values(memory.reports), ...(report ? [report] : [])]), [memory, report]);
 
   const lastBeacon = useMemo(() => {
     const all = [...revealed.filter((r) => r.beacon), ...(pending?.beacon ? [{ round: pending.round, beacon: pending.beacon }] : [])];
@@ -260,7 +253,7 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
   const liftFog = () =>
     run("Lifting the fog", async () => {
       const r = await readLantern.getReplayHandles(gameId);
-      const all: string[] = [...new Set<string>([...r.x0, ...r.y0, ...r.x1, ...r.y1, ...r.rolls0, ...r.rolls1, ...r.holders, r.realChest])];
+      const all: string[] = [...new Set<string>([...r.x0, ...r.y0, ...r.x1, ...r.y1, ...r.rolls0, ...r.rolls1, ...r.holders, r.treasureX, r.treasureY])];
       setBusyDetail("Public decryption of every hidden value, with Zama KMS signatures.");
       // The relayer handles small batches far faster than one big request, and each batch comes
       // with its own KMS proof, which the contract verifies separately.
@@ -272,7 +265,7 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
       const trail = (xs: string[], ys: string[]) => xs.map((x, i) => ({ x: n(x), y: n(ys[i]) }));
       const rp: Replay = {
         trails: [trail(r.x0, r.y0), trail(r.x1, r.y1)],
-        realChest: n(r.realChest),
+        treasure: { x: n(r.treasureX), y: n(r.treasureY) },
         rolls: (r.rolls0 as string[]).map((h, i) => [n(h), n(r.rolls1[i])] as [number, number]),
         holders: (r.holders as string[]).map(n),
         verified: null,
@@ -328,7 +321,8 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
     report: myReportRound ? memory.reports[myReportRound] : null,
     reportRound: myReportRound,
     intel,
-    chests,
+    spots,
+    near: report && !report.carrying && me !== null ? report.near : null,
     beacon: lastBeacon,
     rivalName: CREWS[rival].name,
     deadline: game.phase === Phase.Playing ? game.deadline : undefined,
@@ -343,7 +337,8 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
           { label: "Carrying?", value: short(handles[2]) },
           { label: "Rival sighting", value: short(handles[3]) },
           { label: "Scan", value: short(handles[6]) },
-          { label: "Chest", value: short(handles[7]) },
+          { label: "Distance to treasure", value: short(handles[12]) },
+          { label: "Dig result", value: short(handles[7]) },
           { label: "Tackle dice", value: short(handles[9]) },
         ]
       : undefined,

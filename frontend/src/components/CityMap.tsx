@@ -5,7 +5,7 @@ import type { Crew, Pos } from "../lib/game";
 export type CityFx = {
   scan: (at: Pos, district: number | null) => void;
   beacon: (district: number) => void;
-  chest: (at: Pos, result: "empty" | "treasure") => void;
+  dig: (at: Pos, result: "empty" | "treasure") => void;
   tackle: (at: Pos, won: boolean | null) => void;
   decoy: (at: Pos, crew: Crew) => void;
   sentHome: (from: Pos) => void;
@@ -50,7 +50,7 @@ export const CityMap = forwardRef<CityFx, Props>(function CityMap({ view, onCell
     () => ({
       scan: (a, d) => city.current?.fxScan(a, d),
       beacon: (d) => city.current?.fxBeacon(d),
-      chest: (a, r) => city.current?.fxChest(a, r),
+      dig: (a, r) => city.current?.fxDig(a, r),
       tackle: (a, w) => city.current?.fxTackle(a, w),
       decoy: (a, c) => city.current?.fxDecoy(a, c),
       sentHome: (f) => city.current?.fxSentHome(f),

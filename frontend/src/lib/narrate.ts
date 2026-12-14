@@ -1,4 +1,4 @@
-// Turns a crew's decrypted round report into city effects, radio lines and deduction intel.
+// Turns a crew's decrypted round report into map effects, radio lines and deduction intel.
 // Shared by the onchain game and offline practice.
 import type { CityFx } from "../components/CityMap";
 import type { FeedItem } from "../components/Playfield";
@@ -11,7 +11,7 @@ export function narrate(opts: {
   report: Report;
   prev: Report | null;
   action: ActId | null;
-  beacon: number; // contract beacon: 0 none, 1..4 district + 1, 5 vault
+  beacon: number; // contract beacon: 0 none, 1..4 district + 1, 5 still buried
   fx: CityFx | null;
 }): { feed: FeedItem[]; intel: RoundIntel } {
   const { round: r, me, report: mine, prev, action, beacon, fx } = opts;
@@ -22,12 +22,14 @@ export function narrate(opts: {
   const items: FeedItem[] = [];
 
   if (mine.chest) {
-    fx?.chest(mine.pos, mine.chest === 2 ? "treasure" : "empty");
+    fx?.dig(mine.pos, mine.chest === 2 ? "treasure" : "empty");
     items.push(
       mine.chest === 2
-        ? { round: r, icon: "💰", text: `You cracked the chest at ${cellName(mine.pos)}: THE TREASURE!`, tone: "gold" }
-        : { round: r, icon: "📦", text: `Chest at ${cellName(mine.pos)} was empty.` },
+        ? { round: r, icon: "💰", text: `You dug at ${cellName(mine.pos)}: THE TREASURE!`, tone: "gold" }
+        : { round: r, icon: "🕳", text: `You dug at ${cellName(mine.pos)}, but the hole is empty. ${rival} got here first.`, tone: "bad" },
     );
+  } else if (!mine.carrying) {
+    items.push({ round: r, icon: "🏮", text: `Your lantern map: the treasure is ${mine.near} ${mine.near === 1 ? "step" : "steps"} away.`, tone: "info" });
   }
   if (action === Act.Scan && mine.scan) {
     fx?.scan(mine.pos, mine.scan - 1);
@@ -46,11 +48,11 @@ export function narrate(opts: {
         mine.tackle === 1
           ? stole
             ? `Tackle won ${mine.myRoll}-${mine.theirRoll}: you STOLE the treasure!`
-            : `Tackle won ${mine.myRoll}-${mine.theirRoll}: ${rival} is sent back to their hideout.`
+            : `Tackle won ${mine.myRoll}-${mine.theirRoll}: ${rival} is sent back to their camp.`
           : mine.tackle === 2
             ? prevCarrying && !mine.carrying
               ? `Tackled ${mine.theirRoll}-${mine.myRoll}: they took the treasure!`
-              : `Tackled ${mine.theirRoll}-${mine.myRoll}: you are sent home.`
+              : `Tackled ${mine.theirRoll}-${mine.myRoll}: you are sent back to camp.`
             : `Scuffle! Dice ${mine.myRoll}-${mine.theirRoll}, nobody wins.`,
       tone: mine.tackle === 1 ? "good" : mine.tackle === 2 ? "bad" : "info",
     });
@@ -66,7 +68,7 @@ export function narrate(opts: {
   if (beacon) {
     const d = beacon - 1;
     setTimeout(() => fx?.beacon(d), 400);
-    items.push({ round: r, icon: "🔦", text: d === 4 ? "Beacon: the treasure is still in the vault." : `Beacon: the treasure is in ${DISTRICTS[d].name}!`, tone: "gold" });
+    items.push({ round: r, icon: "🔦", text: d === 4 ? "Beacon: the treasure is still buried." : `Beacon: the treasure is in ${DISTRICTS[d].name}!`, tone: "gold" });
   }
 
   return {

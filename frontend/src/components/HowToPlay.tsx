@@ -1,40 +1,40 @@
-import { DECOYS, MAX_ROUNDS, STAKE } from "../lib/game";
+import { DECOYS, MAX_ROUNDS, STAKE, TURN_SECONDS } from "../lib/game";
 
 const RULES: { icon: string; title: string; text: string }[] = [
   {
     icon: "🦊",
-    title: "Two crews, one treasure",
-    text: `Red Fox starts at the Market hideout (bottom left), Blue Jay at the Uptown hideout (top right). Four chests sit around the Vault in the middle. Only one holds the treasure. Each crew stakes ${STAKE} cUSDC and the winner takes the pot.`,
+    title: "Two crews, one buried treasure",
+    text: `Red Fox camps in Mossy Hollow (bottom left), Blue Jay in Pinewood (top right). Onchain randomness buries one treasure on one of the 8 trail cells around the old shrine in the middle. Nobody knows where. Each crew stakes ${STAKE} cUSDC and the winner takes the pot.`,
   },
   {
     icon: "🔒",
     title: "You are invisible",
-    text: "Your position is encrypted with Zama FHE. The contract computes with it, but nobody can read it: not your rival, not validators, not us. You only see your rival if they come within 2 blocks.",
+    text: "Your position is encrypted with Zama FHE. The contract computes with it, but nobody can read it: not your rival, not validators, not us. You only see your rival if they come within 2 steps.",
   },
   {
-    icon: "⚡",
-    title: "Both crews move at once",
-    text: "Each round, pick a cell up to 2 blocks away and one action, then seal your orders. They're encrypted in your browser. When both crews have sealed, the round resolves. Nobody can react to the other's move.",
+    icon: "⏱",
+    title: `${TURN_SECONDS} seconds a round, both at once`,
+    text: `Each round, pick a trail cell up to 2 steps away and one action, then seal your orders. They're encrypted in your browser. The round resolves when both crews have sealed. Miss the ${TURN_SECONDS}-second clock and you hold still; miss it twice and you forfeit.`,
   },
   {
-    icon: "📦",
-    title: "Open the chests",
-    text: "Step on a chest to open it. Only you learn whether it held the treasure, so walking away from an empty chest is a perfect bluff. The real chest is chosen by onchain randomness.",
+    icon: "🏮",
+    title: "Follow your lantern",
+    text: "Every round your private report says how far you are from the treasure, and a gold ring on the map shows where it could be. Spots that don't fit your readings fade away. Stand on the right spot to dig it up. Only you learn what you dug.",
   },
   {
     icon: "💰",
     title: "Bring it home",
-    text: `Carrying the treasure slows you to 1 block per round. Reach your own hideout with it to win. Every second round a beacon reveals which district the treasure is in. After ${MAX_ROUNDS} rounds without an extraction it's a draw and stakes are refunded.`,
+    text: `Carrying the treasure slows you to 1 step per round. Reach your own camp with it to win. Every second round a beacon reveals which district the treasure is in. After ${MAX_ROUNDS} rounds without a winner it's a draw and stakes are refunded.`,
   },
   {
     icon: "💥",
     title: "Tackle, scan, decoy",
-    text: `Tackle: if your rival ends within 1 block, both roll a d6 onchain. Win and you steal the treasure, or send them back to their hideout. Scan: privately learn your rival's district. Decoy (${DECOYS} per game): fake your district on scans and the beacon for 3 rounds.`,
+    text: `Tackle: if your rival ends within 1 step, both roll a d6 onchain. Win and you steal the treasure, or send them back to camp. Scan: privately learn your rival's district. Decoy (${DECOYS} per game): fake your district on scans and the beacon for 3 rounds.`,
   },
   {
     icon: "🌫",
     title: "The fog lifts at the end",
-    text: "Every hidden value (both routes, the real chest, every dice roll) is decrypted with signatures from Zama's key management service, and the contract checks them. Anyone can replay the game and verify it was fair.",
+    text: "Every hidden value (both routes, the treasure's spot, every dice roll) is decrypted with signatures from Zama's key management service, and the contract checks them. Anyone can replay the game and verify it was fair.",
   },
 ];
 

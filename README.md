@@ -1,10 +1,10 @@
 # Lantern
 
-**An encrypted treasure hunt on the Zama Protocol.** Two crews sneak through a city at night. Four chests
-wait around the Vault, but only one holds the treasure, and only the crew that opens it knows. Find it,
-carry it home, and don't get tackled on the way.
+**An encrypted treasure hunt on the Zama Protocol.** Two crews sneak through a forest at night. Onchain
+randomness buries one treasure somewhere around the old shrine. Each round your private report tells you
+how far away it is, and nobody else knows. Dig it up, carry it back to camp, and don't get tackled on the way.
 
-Every position, move, chest, dice roll and stake is encrypted onchain with Zama FHE. The contract plays the
+Every position, move, the treasure's spot, every dice roll and every stake is encrypted onchain with Zama FHE. The contract plays the
 game on ciphertexts; each player can decrypt only their own report. This game cannot exist on a
 transparent chain: with public state there is no fog, no bluff and no hidden treasure.
 
@@ -17,20 +17,21 @@ transparent chain: with public state there is no fog, no bluff and no hidden tre
 
 | | |
 |---|---|
-| **City** | 7×7 grid of streets and blocks, four districts: Docks, Uptown, Market, Old Town. |
-| **Crews** | Red Fox starts at the Market hideout (A7), Blue Jay at the Uptown hideout (G1). |
-| **Chests** | Four chests around the Vault. One holds the treasure, chosen by onchain FHE randomness. |
-| **Rounds** | Both crews seal a move (up to 2 cells) and one action at the same time. When both have sealed, the round resolves. |
+| **Forest** | 7×7 grid of trails and thickets, four districts: Lakeside, Pinewood, Mossy Hollow, Ridge. |
+| **Crews** | Red Fox camps in Mossy Hollow (A7), Blue Jay in Pinewood (G1). |
+| **Treasure** | Buried on one of the 8 trail cells around the shrine, picked by onchain FHE randomness. |
+| **Lantern** | Every round your private report gives your distance to the treasure. The map shows the ring it could be on and fades spots your readings rule out. Stand on the spot to dig it up. |
+| **Rounds** | 90 seconds. Both crews seal a move (up to 2 cells) and one action at the same time. When both have sealed, the round resolves. |
 | **Sight** | You see your rival only within 2 cells. |
-| **Carrying** | The carrier moves 1 cell per round. Reach your own hideout with the treasure to win. |
-| **Beacon** | Every second round the treasure's district is made public (or "still in the vault"). |
-| **End** | Extraction wins the 2 cUSDC pot. After 10 rounds with no extraction it's a draw and stakes are refunded. Each crew has 3 minutes per move; a missed deadline is a "hold" and a strike, two strikes forfeit. |
+| **Carrying** | The carrier moves 1 cell per round. Reach your own camp with the treasure to win. |
+| **Beacon** | Every second round the treasure's district is made public (or "still buried"). |
+| **End** | Bringing it home wins the 2 cUSDC pot. After 10 rounds with no winner it's a draw and stakes are refunded. A crew that misses the 90-second clock holds still and takes a strike; two strikes forfeit. |
 
 **Actions** (one per round, encrypted like the move, so your rival never knows which you played):
 
 - **Sneak:** just move.
 - **Scan:** privately learn your rival's district.
-- **Tackle:** if your rival ends within 1 cell, both roll a d6 with onchain randomness. A strictly higher tackler roll wins: steal the treasure, or send a non-carrier back to their hideout.
+- **Tackle:** if your rival ends within 1 cell, both roll a d6 with onchain randomness. A strictly higher tackler roll wins: steal the treasure, or send a non-carrier back to their camp.
 - **Decoy** (2 per game): for 3 rounds, scans and the beacon report a fake district for you.
 
 **Practice mode** plays the same rules offline against an AI, with no wallet. The AI only uses
@@ -42,7 +43,8 @@ information a real player would have (its own report and the public beacon).
 |---|---|---|
 | Both crews' positions | Only that crew (and the rival, within 2 cells) | With public positions you'd walk straight to your rival; no fog of war. |
 | Move and action each round | Nobody | Simultaneous orders. Seeing the rival's order would let you dodge every tackle. |
-| Which chest is real | Nobody until it's opened; then only the opener | Opening an empty chest and walking home is a bluff. Public, there's no hunt. |
+| Where the treasure is buried | Nobody. Each crew learns only its own distance to it | Public, the hunt is a footrace. Private readings mean each crew triangulates on its own, and a rival can't tell how close you are. |
+| What you dug | Only the digger | Digging an empty hole tells you the rival has it; nobody else learns that you know. |
 | Who carries the treasure | Only the carrier (and a rival in sight) | Hides the target of every chase. The beacon leaks only a district. |
 | Scan results | Only the scanner | Private intel. A decoy makes a scan lie, which only works if nobody can check it. |
 | Tackle dice | The two crews | Rolled inside the contract with FHE randomness; nobody can pre-compute or front-run them. |
@@ -54,23 +56,23 @@ contract checks (`FHE.checkSignatures`).
 
 ## Fairness and verifiability
 
-- The real chest uses `FHE.randEuint8(4)` at join time; tackle dice use `FHE.randEuint8()` reduced to 1–6. Nobody, including the deployer, can see or bias them.
+- The treasure's spot uses `FHE.randEuint8(8)` at join time, mapped onto the 8 cells around the shrine; tackle dice use `FHE.randEuint8()` reduced to 1–6. Nobody, including the deployer, can see or bias them.
 - Orders cannot be illegal: an out-of-range or blocked move becomes "hold" in FHE (`FHE.select`), so an invalid order leaks nothing via a revert.
-- When the game ends the contract marks every hidden value publicly decryptable. **Lift the fog** decrypts both routes, every roll, every treasure holder and the real chest, and `verifyReplay` checks the KMS signatures onchain. Anyone can replay the game and confirm it was played by the rules.
+- When the game ends the contract marks every hidden value publicly decryptable. **Lift the fog** decrypts both routes, every roll, every treasure holder and the treasure's spot, and `verifyReplay` checks the KMS signatures onchain. Anyone can replay the game and confirm it was played by the rules.
 
 ## Architecture
 
 ```
 frontend (React + Three.js)         Zama relayer SDK (WASM)          Sepolia
- ├ 3D city, practice AI     ──►  encrypt orders (euint8 x, y, act)  ──►  Lantern.sol
- ├ private report           ◄──  user decryption (EIP-712 session)  ◄──   ├ positions, chests, dice: FHE
+ ├ 3D forest, practice AI   ──►  encrypt orders (euint8 x, y, act)  ──►  Lantern.sol
+ ├ private report           ◄──  user decryption (EIP-712 session)  ◄──   ├ positions, treasure, dice: FHE
  └ round outcome / replay   ◄──  public decryption + KMS proof      ──►    └ checkSignatures, payouts
                                                                         cUSDC (ERC-7984) + LanternFaucet
 ```
 
-- [`contracts/Lantern.sol`](contracts/Lantern.sol): the game. One `sealOrders` transaction per crew per round; the second seal resolves the round. The heaviest round uses about 9.5M of the 20M HCU per-transaction budget.
+- [`contracts/Lantern.sol`](contracts/Lantern.sol): the game. One `sealOrders` transaction per crew per round; the second seal resolves the round. The heaviest round uses about 10.2M of the 20M HCU per-transaction budget.
 - [`contracts/LanternFaucet.sol`](contracts/LanternFaucet.sol): mints test USDC and wraps it into confidential cUSDC for the caller, once every 12 hours.
-- [`frontend/src/game/City3D.ts`](frontend/src/game/City3D.ts): the procedural 3D city (no asset files).
+- [`frontend/src/game/City3D.ts`](frontend/src/game/City3D.ts): the procedural 3D forest (no asset files).
 - [`frontend/src/lib/engine.ts`](frontend/src/lib/engine.ts): a plaintext mirror of the contract rules, used by practice mode and its AI.
 
 ## Run it
@@ -103,7 +105,8 @@ with a 15M gas limit; keep about 0.05 Sepolia ETH in the wallet.
 
 ## Tests
 
-`npm test` runs 23 tests against the FHEVM mock: full games with client-side encryption, user and
-public decryption with proofs, stakes in a local ERC7984ERC20Wrapper, chests, tackles, decoys, beacons,
+`npm test` runs 24 tests against the FHEVM mock: full games with client-side encryption, user and
+public decryption with proofs, stakes in a local ERC7984ERC20Wrapper, the buried treasure and distance
+readings, digging, tackles, decoys, beacons,
 timeouts and forfeits, privacy (a rival cannot decrypt your report), replay verification, and HCU
 budgets for every transaction type.

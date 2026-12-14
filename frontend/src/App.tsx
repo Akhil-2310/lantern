@@ -313,7 +313,7 @@ function Lobby({
     <div className="lobby">
       <section className="lobby-head">
         <div>
-          <div className="kicker">The city · Sepolia</div>
+          <div className="kicker">The forest · Sepolia</div>
           <h1>Play Lantern</h1>
           <p className="lead small">
             Get set up once, then start a game and share the link, or join someone's. Stake {STAKE} cUSDC, winner takes the pot. New here?
@@ -377,7 +377,7 @@ function Lobby({
           <RoleCard
             crew={0}
             title="Start an onchain game"
-            lines={["You play Red Fox, from the Market hideout", "Positions, moves and chests are encrypted", "Seal orders each round, both crews at once", `Stake ${STAKE} cUSDC, winner takes the pot`]}
+            lines={["You play Red Fox, from the Mossy Hollow camp", "Positions, moves and the treasure are encrypted", "Seal orders each round, both crews at once", `Stake ${STAKE} cUSDC, winner takes the pot`]}
             cta="Create game"
             disabled={!ready || !!busy}
             loading={busy === "create"}
@@ -386,7 +386,7 @@ function Lobby({
           <RoleCard
             crew={1}
             title="Practice vs AI"
-            lines={["Same city, same rules", "A fair AI that only knows what it sees", "No wallet, no gas, instant", "Learn the tricks before you stake"]}
+            lines={["Same forest, same rules", "A fair AI that only knows what it sees", "No wallet, no gas, instant", "Learn the tricks before you stake"]}
             cta="Play practice"
             disabled={false}
             loading={false}

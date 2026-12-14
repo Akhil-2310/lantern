@@ -1,15 +1,14 @@
-// The Lantern city in 3D (Three.js). Everything is built in code: no model files.
+// The Lantern forest in 3D (Three.js). Everything is built in code: no model files.
 //
-// Grid: 7x7 cells. Even rows/columns are roads (narrow), odd ones are blocks (wide), so cells where
-// both x and y are odd are city blocks with buildings, and every other cell is a street a crew can
-// stand on. World x follows grid x, world z follows grid y (south is +z).
+// Grid: 7x7 cells. Even rows/columns are dirt trails (narrow), odd ones are thickets (wide), so cells
+// where both x and y are odd are dense forest, and every other cell is a trail a crew can stand on. World x follows grid x, world z follows grid y (south is +z).
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { CHESTS, CREWS, DISTRICTS, HOME, SIZE, districtOf, isStreet, key, same, type Crew, type Pos } from "../lib/game";
+import { CREWS, DISTRICTS, HOME, SHRINE, SIZE, SPOTS, dist, districtOf, isStreet, key, same, streets, type Crew, type Pos, type SpotState } from "../lib/game";
 
 // ------------------------------------------------------------------ geometry of the grid
 
@@ -50,7 +49,7 @@ const districtRect = (d: number) => {
 // ------------------------------------------------------------------ public view model
 
 export type Unit = { crew: Crew; pos: Pos; carrying?: boolean; label?: string };
-export type ChestState = "closed" | "empty" | "looted";
+export type { SpotState };
 export type View3D = {
   mode: "attract" | "game" | "replay";
   /** Whose point of view (camera side, highlights). */
@@ -60,8 +59,10 @@ export type View3D = {
   targets?: Pos[];
   possible?: Set<string>;
   lastSeen?: Pos | null;
-  chests?: ChestState[];
-  beacon?: number | null; // district of the last beacon, 4 = vault
+  spots?: SpotState[];
+  /** Your distance to the buried treasure: draws the ring of cells it could be on. */
+  near?: number | null;
+  beacon?: number | null; // district of the last beacon, 4 = still buried (the shrine)
   dusk?: number; // 0 day .. 1 night
   trails?: { crew: Crew; path: Pos[] }[];
   /** Push the rendered city right by this fraction of the width (room for an overlay on the left). */
@@ -71,17 +72,13 @@ export type View3D = {
 // ------------------------------------------------------------------ palette & small helpers
 
 const C = {
-  asphalt: 0x3d4250,
-  asphaltEdge: 0x4b5060,
-  sidewalk: 0xe8e2d6,
-  curb: 0xcfc7b8,
-  grass: 0x9bd17f,
-  grassDark: 0x7fbf68,
-  sand: 0xf2deb0,
-  water: 0x4fc3dc,
-  waterDeep: 0x3aa9c9,
-  white: 0xffffff,
-  lane: 0xf8f3e4,
+  meadow: 0x9bd17f,
+  moss: 0x86c167,
+  mossDark: 0x6aa84f,
+  path: 0xd4ad74,
+  shore: 0xe2d2a6,
+  stone: 0xc2bcae,
+  water: 0x4fb7d4,
   gold: 0xffc23d,
   wood: 0x9c5b2e,
 };
@@ -107,48 +104,72 @@ function box(wd: number, h: number, d: number, m: THREE.Material, shadow = true)
   return mesh;
 }
 
-/** Canvas texture of a building facade. `lit` returns an emissive map with only the lit windows. */
-function facade(cols: number, rows: number, base: string, glass: string, seed: number) {
-  const W = 256;
-  const H = 256;
-  const make = (lit: boolean) => {
-    const cv = document.createElement("canvas");
-    cv.width = W;
-    cv.height = H;
-    const g = cv.getContext("2d")!;
-    g.fillStyle = lit ? "#000" : base;
-    g.fillRect(0, 0, W, H);
-    const r = seeded(seed);
-    const cw = W / cols;
-    const rh = H / rows;
-    for (let y = 0; y < rows; y++)
-      for (let x = 0; x < cols; x++) {
-        const on = r() < 0.45;
-        if (lit && !on) continue;
-        g.fillStyle = lit ? (r() < 0.25 ? "#ffe9b0" : "#ffc96b") : glass;
-        g.fillRect(x * cw + cw * 0.18, y * rh + rh * 0.2, cw * 0.64, rh * 0.55);
+// ------------------------------------------------------------------ instanced trees, bushes, rocks
+
+type TreeKind = "pine" | "oak" | "birch" | "autumn";
+
+/** Collects trees, bushes and rocks, then draws each part as one instanced mesh. */
+class Batch {
+  private parts = new Map<string, { geo: THREE.BufferGeometry; mat: THREE.Material; items: { m: THREE.Matrix4; c: THREE.Color }[]; shadow: boolean }>();
+  private static geo: Record<string, THREE.BufferGeometry> = {};
+  private static g(name: string, make: () => THREE.BufferGeometry) {
+    return (Batch.geo[name] ??= make());
+  }
+  private add(name: string, geo: THREE.BufferGeometry, m: THREE.Material, pos: THREE.Vector3, scale: THREE.Vector3, rotY: number, color: number, shadow = true) {
+    let p = this.parts.get(name);
+    if (!p) this.parts.set(name, (p = { geo, mat: m, items: [], shadow }));
+    p.items.push({ m: new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rotY, 0)), scale), c: new THREE.Color(color) });
+  }
+
+  tree(kind: TreeKind, at: THREE.Vector3, size: number, r: () => number) {
+    const S = new THREE.Vector3(size, size, size);
+    const rot = r() * Math.PI * 2;
+    const flat = mat(0xffffff, { flatShading: true });
+    if (kind === "pine") {
+      const trunk = Batch.g("pineTrunk", () => new THREE.CylinderGeometry(0.22, 0.32, 1.6, 6).translate(0, 0.8, 0));
+      this.add("pineTrunk", trunk, mat(0xffffff), at, S, rot, 0x7a4a24);
+      const greens = [0x2f7d4f, 0x2a6f45, 0x358a57];
+      const col = greens[Math.floor(r() * 3)];
+      for (let k = 0; k < 3; k++) {
+        const g = Batch.g(`pine${k}`, () => new THREE.ConeGeometry(1.7 - k * 0.4, 2.1, 7).translate(0, 2.2 + k * 1.15, 0));
+        this.add(`pine${k}`, g, flat, at, S, rot + k, col);
       }
-    const t = new THREE.CanvasTexture(cv);
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 4;
-    return t;
-  };
-  return { map: make(false), emissiveMap: make(true) };
+      return;
+    }
+    const trunkCol = kind === "birch" ? 0xf1ede4 : 0x8b5a2b;
+    const trunk = Batch.g("trunk", () => new THREE.CylinderGeometry(0.2, 0.3, 2, 6).translate(0, 1, 0));
+    this.add("trunk", trunk, mat(0xffffff), at, S, rot, trunkCol);
+    const palette =
+      kind === "birch" ? [0x9ad36a, 0xb4de7c, 0x8cc95f] : kind === "autumn" ? [0xe8833a, 0xd9562b, 0xf2b33d, 0xc94f2a] : [0x4caf50, 0x5cb85c, 0x3f9b4f, 0x6cc070];
+    const crown = Batch.g("crown", () => new THREE.IcosahedronGeometry(1.45, 0).translate(0, 2.8, 0));
+    this.add("crown", crown, flat, at, S.clone().multiply(new THREE.Vector3(1, kind === "birch" ? 1.25 : 1, 1)), rot, palette[Math.floor(r() * palette.length)]);
+  }
+
+  bush(at: THREE.Vector3, size: number) {
+    const g = Batch.g("bush", () => new THREE.IcosahedronGeometry(0.9, 0).translate(0, 0.5, 0));
+    this.add("bush", g, mat(0xffffff, { flatShading: true }), at, new THREE.Vector3(size * 1.3, size * 0.8, size), Math.random() * 6, pick([0x3f8f45, 0x4f9d4a, 0x5aa84f]));
+  }
+
+  rock(at: THREE.Vector3, size: number) {
+    const g = Batch.g("rock", () => new THREE.DodecahedronGeometry(1, 0).translate(0, 0.4, 0));
+    this.add("rock", g, mat(0xffffff, { flatShading: true }), at, new THREE.Vector3(size * 1.2, size * 0.8, size), Math.random() * 6, pick([0xa7a39a, 0x9a958b, 0xb7b2a6]));
+  }
+
+  build(scene: THREE.Scene) {
+    for (const p of this.parts.values()) {
+      const im = new THREE.InstancedMesh(p.geo, p.mat, p.items.length);
+      p.items.forEach((it, i) => {
+        im.setMatrixAt(i, it.m);
+        im.setColorAt(i, it.c);
+      });
+      im.castShadow = p.shadow;
+      im.receiveShadow = true;
+      scene.add(im);
+    }
+  }
 }
 
-function stripes(a: string, b: string, n = 6) {
-  const cv = document.createElement("canvas");
-  cv.width = 128;
-  cv.height = 16;
-  const g = cv.getContext("2d")!;
-  for (let i = 0; i < n; i++) {
-    g.fillStyle = i % 2 ? b : a;
-    g.fillRect((i * 128) / n, 0, 128 / n, 16);
-  }
-  const t = new THREE.CanvasTexture(cv);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
+
 
 function textSprite(text: string, opts: { color?: string; bg?: string; size?: number; border?: string } = {}) {
   const size = opts.size ?? 64;
@@ -207,6 +228,7 @@ type Character = {
 };
 
 const SPAWN_DUR = 1.9;
+const streetCells = streets();
 
 function makeCharacter(crew: Crew, label: string): Character {
   const color = new THREE.Color(CREWS[crew].color);
@@ -335,7 +357,12 @@ export class City3D {
   private overlay = new THREE.Group();
   private tiles = new Map<string, THREE.Mesh>();
   private hover: Pos | null = null;
-  private chestMeshes: { group: THREE.Group; lid: THREE.Object3D; glow: THREE.Mesh; mark: THREE.Sprite; state: ChestState; open: number }[] = [];
+  private spotMeshes: { group: THREE.Group; mound: THREE.Object3D; hole: THREE.Object3D; chest: THREE.Object3D; glow: THREE.Mesh; mark: THREE.Sprite; state: SpotState }[] = [];
+  private nearRing: THREE.LineLoop | null = null;
+  private fires: { flame: THREE.Mesh; light: THREE.PointLight }[] = [];
+  private flags: THREE.Mesh[] = [];
+  private flocks: THREE.Group[] = [];
+  private fireflies!: THREE.Points;
   private cars: { mesh: THREE.Group; axis: "x" | "z"; line: number; dir: number; speed: number; t: number }[] = [];
   private peds: { mesh: THREE.Group; block: Pos; t: number; speed: number; legs: THREE.Object3D[] }[] = [];
   private clouds: THREE.Mesh[] = [];
@@ -452,7 +479,7 @@ export class City3D {
     hb.castShadow = true;
     const tail = box(4.2, 0.4, 0.4, mat(0xf4f1ea));
     tail.position.x = -3.6;
-    const stripe = box(2.6, 0.5, 2.45, mat(0x2f6bff));
+    const stripe = box(2.6, 0.5, 2.45, mat(0xff7a1a));
     stripe.position.y = -0.2;
     const glass = new THREE.Mesh(new THREE.SphereGeometry(0.95, 16, 12), mat(0x203040, { roughness: 0.1, metalness: 0.5 }));
     glass.position.set(1.6, 0.25, 0);
@@ -519,159 +546,211 @@ export class City3D {
 
   private buildWorld() {
     const s = this.scene;
-    // Ground: park, beach, sea.
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), mat(C.grass));
-    grass.rotation.x = -Math.PI / 2;
-    grass.position.y = -0.3;
-    grass.receiveShadow = true;
-    s.add(grass);
-    const sea = mat(C.water, { roughness: 0.25, metalness: 0.1 });
-    const seaN = new THREE.Mesh(new THREE.PlaneGeometry(900, 400), sea);
-    seaN.rotation.x = -Math.PI / 2;
-    seaN.position.set(0, -0.2, -HALF - 6 - 200);
-    const seaW = new THREE.Mesh(new THREE.PlaneGeometry(400, 900), sea);
-    seaW.rotation.x = -Math.PI / 2;
-    seaW.position.set(-HALF - 6 - 200, -0.2, 0);
-    seaN.receiveShadow = seaW.receiveShadow = true;
-    s.add(seaN, seaW);
-    // Promenade and sand along the water.
-    const prom = mat(C.sand);
-    const pN = box(SPAN + 12, 0.4, 6, prom, false);
-    pN.position.set(3, -0.1, -HALF - 3);
-    const pW = box(6, 0.4, SPAN + 12, prom, false);
-    pW.position.set(-HALF - 3, -0.1, 3);
-    s.add(pN, pW);
-    // Wave lines.
-    for (let i = 0; i < 26; i++) {
-      const wv = box(rand(3, 7), 0.05, 0.35, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 }), false);
+    const r = seeded(11);
+    const trees = new Batch();
+
+    // Ground: meadow, lake to the north and west, mountains far away.
+    const meadow = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), mat(C.meadow));
+    meadow.rotation.x = -Math.PI / 2;
+    meadow.position.y = -0.3;
+    meadow.receiveShadow = true;
+    s.add(meadow);
+    const lake = mat(C.water, { roughness: 0.2, metalness: 0.1 });
+    const lakeN = new THREE.Mesh(new THREE.PlaneGeometry(900, 400), lake);
+    lakeN.rotation.x = -Math.PI / 2;
+    lakeN.position.set(0, -0.2, -HALF - 7 - 200);
+    const lakeW = new THREE.Mesh(new THREE.PlaneGeometry(400, 900), lake);
+    lakeW.rotation.x = -Math.PI / 2;
+    lakeW.position.set(-HALF - 7 - 200, -0.2, 0);
+    lakeN.receiveShadow = lakeW.receiveShadow = true;
+    s.add(lakeN, lakeW);
+    // Pebble shore.
+    const shore = mat(C.shore);
+    const sN = box(SPAN + 14, 0.35, 7, shore, false);
+    sN.position.set(3.5, -0.12, -HALF - 3.5);
+    const sW = box(7, 0.35, SPAN + 14, shore, false);
+    sW.position.set(-HALF - 3.5, -0.12, 3.5);
+    s.add(sN, sW);
+    // Ripples and lily pads.
+    for (let i = 0; i < 24; i++) {
+      const wv = box(rand(2, 5), 0.04, 0.25, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 }), false);
       const north = i % 2 === 0;
-      wv.position.set(north ? rand(-HALF - 20, HALF + 30) : -HALF - rand(10, 40), -0.1, north ? -HALF - rand(10, 40) : rand(-HALF - 20, HALF + 30));
+      wv.position.set(north ? rand(-HALF - 20, HALF + 30) : -HALF - rand(12, 45), -0.12, north ? -HALF - rand(12, 45) : rand(-HALF - 20, HALF + 30));
       if (!north) wv.rotation.y = Math.PI / 2;
-      wv.userData.phase = rand(0, 6);
       s.add(wv);
     }
-    // Boats.
-    for (let i = 0; i < 5; i++) {
+    const padMat = mat(0x3f9b4f);
+    for (let i = 0; i < 30; i++) {
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(rand(0.7, 1.3), rand(0.7, 1.3), 0.08, 10, 1, false, 0.3, Math.PI * 1.8), padMat);
+      const north = i % 2 === 0;
+      pad.position.set(north ? rand(-HALF, HALF) : -HALF - rand(9, 22), -0.13, north ? -HALF - rand(9, 22) : rand(-HALF, HALF));
+      pad.rotation.y = rand(0, 6);
+      s.add(pad);
+      if (i % 5 === 0) {
+        const lily = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 6), mat(0xffd1e8, { emissive: 0xff9ccf, emissiveIntensity: 0.2 }));
+        lily.position.copy(pad.position).setY(0.05);
+        s.add(lily);
+      }
+    }
+    // Reeds along the shore.
+    const reedMat = mat(0x6a9a3a);
+    for (let i = 0; i < 70; i++) {
+      const north = i % 2 === 0;
+      const along = rand(-HALF - 4, HALF + 8);
+      const off = -HALF - rand(6.5, 9);
+      const reed = box(0.12, rand(1.2, 2.6), 0.12, reedMat, false);
+      reed.position.set(north ? along : off, 0.6, north ? off : along);
+      reed.rotation.z = rand(-0.2, 0.2);
+      s.add(reed);
+    }
+    // Canoes.
+    for (let i = 0; i < 4; i++) {
       const b = new THREE.Group();
-      const hull = box(5, 1.2, 2, mat(pick([0xffffff, 0xff6b6b, 0xffd166, 0x2f6bff])));
-      const cabin = box(2, 1.2, 1.5, mat(0xffffff));
-      cabin.position.set(-0.6, 1.1, 0);
-      b.add(hull, cabin);
-      const north = i < 3;
-      b.position.set(north ? -20 + i * 26 : -HALF - 18 - i * 6, 0.2, north ? -HALF - 16 - i * 7 : -10 + i * 18);
-      b.rotation.y = north ? rand(-0.3, 0.3) : Math.PI / 2 + rand(-0.3, 0.3);
+      const hull = new THREE.Mesh(new THREE.CapsuleGeometry(0.75, 4.2, 4, 10), mat(pick([0xd9773b, 0xc0392b, 0xe7b04a, 0x2f6bff])));
+      hull.rotation.z = Math.PI / 2;
+      hull.scale.set(1, 1, 0.75);
+      hull.position.y = 0.1;
+      const rim = box(4.6, 0.2, 1.1, mat(0x7a4a24));
+      rim.position.y = 0.55;
+      b.add(hull, rim);
+      const north = i < 2;
+      b.position.set(north ? -14 + i * 30 : -HALF - 20 - i * 5, 0, north ? -HALF - 18 - i * 6 : -6 + i * 16);
+      b.rotation.y = north ? rand(-0.4, 0.4) : Math.PI / 2 + rand(-0.4, 0.4);
       b.userData.phase = rand(0, 6);
       this.boats.push(b);
       s.add(b);
     }
+    // Mountains on the horizon.
+    const rockM = mat(0x8a93a6, { flatShading: true });
+    const snowM = mat(0xf4f7fb, { flatShading: true });
+    for (let i = 0; i < 9; i++) {
+      const a = -0.35 + i * 0.32;
+      const d = rand(300, 360);
+      const h = rand(70, 120);
+      const m = new THREE.Mesh(new THREE.ConeGeometry(rand(55, 80), h, 7), rockM);
+      m.position.set(Math.sin(a) * d - 120, h / 2 - 2, -Math.cos(a) * d + 40);
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(m.geometry.parameters.radius * 0.3, h * 0.3, 7), snowM);
+      cap.position.copy(m.position).setY(h - 2 - h * 0.15);
+      s.add(m, cap);
+    }
 
-    // City base: asphalt over the whole grid, curbs on the edges.
-    const asphalt = box(SPAN, 0.2, SPAN, mat(C.asphalt, { roughness: 0.95 }), false);
-    asphalt.position.y = -0.1;
-    s.add(asphalt);
-
-    // Lane dashes and crosswalks.
-    const dashMat = new THREE.MeshBasicMaterial({ color: C.lane });
-    const dashGeo = new THREE.BoxGeometry(1.6, 0.02, 0.28);
-    const dashes = new THREE.InstancedMesh(dashGeo, dashMat, 400);
-    let n = 0;
+    // Forest floor over the grid, dirt trails on every walkable row and column.
+    const floor = box(SPAN, 0.2, SPAN, mat(C.moss, { roughness: 1 }), false);
+    floor.position.y = -0.1;
+    s.add(floor);
+    const dirt = mat(C.path, { roughness: 1 });
+    for (let i = 0; i < SIZE; i += 2) {
+      const h = box(SPAN, 0.12, R - 0.6, dirt, false);
+      h.position.set(0, 0.04, cx(i));
+      const v = box(R - 0.6, 0.12, SPAN, dirt, false);
+      v.position.set(cx(i), 0.045, 0);
+      s.add(h, v);
+    }
+    // Pebbles and grass tufts along the trails.
+    const pebbles = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.28, 0), mat(0xbdb3a0, { flatShading: true }), 500);
     const m4 = new THREE.Matrix4();
-    for (let r = 0; r < SIZE; r += 2)
-      for (let c = 1; c < SIZE; c += 2)
-        for (let k = 0; k < 4; k++) {
-          const along = lo(c) + 1.6 + k * 3.3;
-          m4.makeTranslation(along, 0.02, cx(r));
-          dashes.setMatrixAt(n++, m4);
-          m4.makeRotationY(Math.PI / 2).setPosition(cx(r), 0.02, along);
-          dashes.setMatrixAt(n++, m4);
-        }
-    dashes.count = n;
-    s.add(dashes);
-    const zebra = new THREE.InstancedMesh(new THREE.BoxGeometry(0.4, 0.02, 1.7), new THREE.MeshBasicMaterial({ color: 0xd9d5c9 }), 800);
-    n = 0;
+    let n = 0;
+    for (let i = 0; i < 500; i++) {
+      const line = cx(pick([0, 2, 4, 6]));
+      const along = rand(-HALF, HALF);
+      const off = (r() < 0.5 ? -1 : 1) * rand(R / 2 - 1.2, R / 2 - 0.2);
+      const horiz = r() < 0.5;
+      m4.compose(
+        new THREE.Vector3(horiz ? along : line + off, 0.12, horiz ? line + off : along),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(rand(0, 3), rand(0, 3), 0)),
+        new THREE.Vector3(1, 0.5, 1).multiplyScalar(rand(0.6, 1.5)),
+      );
+      pebbles.setMatrixAt(n++, m4);
+    }
+    pebbles.count = n;
+    s.add(pebbles);
+
+    // Thickets: the impassable cells, each district with its own trees.
+    for (let y = 1; y < SIZE; y += 2) for (let x = 1; x < SIZE; x += 2) if (!(x === 3 && y === 3)) this.buildThicket({ x, y }, trees);
+    this.buildShrine();
+
+    // Camps.
+    for (const crew of [0, 1] as Crew[]) this.buildCamp(crew);
+
+    // Possible treasure spots around the shrine.
+    SPOTS.forEach((p) => this.buildSpot(p));
+
+    // Hanging lanterns at every trail crossing.
+    const postMat = mat(0x6b4423);
     for (let y = 0; y < SIZE; y += 2)
       for (let x = 0; x < SIZE; x += 2) {
         const c0 = cellCenter({ x, y });
-        for (const [dx, dy] of [
-          [1, 0],
-          [-1, 0],
-          [0, 1],
-          [0, -1],
-        ]) {
-          if (!isStreet({ x: x + dx, y: y + dy })) continue;
-          for (let k = -1.5; k <= 1.5; k++) {
-            if (dx) {
-              m4.makeRotationY(Math.PI / 2).setPosition(c0.x + dx * (R / 2 + 1.1), 0.025, c0.z + k * 1.3);
-            } else {
-              m4.makeTranslation(c0.x + k * 1.3, 0.025, c0.z + dy * (R / 2 + 1.1));
-            }
-            zebra.setMatrixAt(n++, m4);
-          }
-        }
-      }
-    zebra.count = n;
-    s.add(zebra);
-
-    // Blocks.
-    for (let y = 1; y < SIZE; y += 2) for (let x = 1; x < SIZE; x += 2) this.buildBlock({ x, y });
-
-    // Hideouts.
-    for (const crew of [0, 1] as Crew[]) this.buildHideout(crew);
-
-    // Chests.
-    CHESTS.forEach((c) => this.buildChest(c));
-
-    // Street lamps at every intersection corner (the lanterns).
-    const poleMat = mat(0x2b2f3a, { roughness: 0.5, metalness: 0.4 });
-    for (let y = 0; y < SIZE; y += 2)
-      for (let x = 0; x < SIZE; x += 2) {
-        const c0 = cellCenter({ x, y });
-        const corner = new THREE.Vector3(c0.x + (x < 6 ? R / 2 + 0.6 : -R / 2 - 0.6), 0, c0.z + (y < 6 ? R / 2 + 0.6 : -R / 2 - 0.6));
-        const pole = box(0.25, 5.2, 0.25, poleMat);
-        pole.position.set(corner.x, 2.6, corner.z);
-        const headMat = mat(0xfff1c1, { emissive: 0xffc861, emissiveIntensity: 0.2 });
+        const corner = new THREE.Vector3(c0.x + (x < 6 ? R / 2 + 0.5 : -R / 2 - 0.5), 0, c0.z + (y < 6 ? R / 2 + 0.5 : -R / 2 - 0.5));
+        const post = box(0.35, 4.6, 0.35, postMat);
+        post.position.set(corner.x, 2.3, corner.z);
+        const arm = box(1.6, 0.25, 0.25, postMat);
+        arm.position.set(corner.x + (x < 6 ? -0.7 : 0.7), 4.45, corner.z);
+        const headMat = mat(0xfff1c1, { emissive: 0xffb347, emissiveIntensity: 0.25 });
         this.lampMats.push(headMat);
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.45, 12, 10), headMat);
-        head.position.set(corner.x, 5.35, corner.z);
-        s.add(pole, head);
+        const head = box(0.7, 0.9, 0.7, headMat);
+        head.position.set(corner.x + (x < 6 ? -1.3 : 1.3), 3.85, corner.z);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.6, 0.45, 4), mat(0x3a2a1a));
+        cap.position.set(head.position.x, 4.5, corner.z);
+        cap.rotation.y = Math.PI / 4;
+        s.add(post, arm, head, cap);
         if ((x + y) % 4 === 0) {
-          const pl = new THREE.PointLight(0xffc56a, 0, 16, 1.6);
-          pl.position.set(corner.x, 5, corner.z);
+          const pl = new THREE.PointLight(0xffb347, 0, 16, 1.6);
+          pl.position.set(head.position.x, 3.6, corner.z);
           this.lampLights.push(pl);
           s.add(pl);
         }
       }
 
-    // Park trees south and east.
-    const r = seeded(7);
-    for (let i = 0; i < 70; i++) {
+    // The forest around the grid (south and east), denser near the edge.
+    for (let i = 0; i < 260; i++) {
       const side = r() < 0.5;
-      const x = side ? lerp(-HALF, HALF + 40, r()) : HALF + 4 + r() * 40;
-      const z = side ? HALF + 4 + r() * 40 : lerp(-HALF, HALF + 40, r());
-      this.tree(new THREE.Vector3(x, 0, z), 0.8 + r() * 0.9);
+      const depth = Math.pow(r(), 0.7) * 70;
+      const x = side ? lerp(-HALF - 6, HALF + 70, r()) : HALF + 5 + depth;
+      const z = side ? HALF + 5 + depth : lerp(-HALF - 6, HALF + 70, r());
+      const kind = r() < 0.55 ? "pine" : r() < 0.6 ? "oak" : "birch";
+      trees.tree(kind, new THREE.Vector3(x, 0, z), 0.9 + r() * 1.1, r);
     }
-    // Palms on the promenade.
-    for (let i = 0; i < 9; i++) this.palm(new THREE.Vector3(-HALF + 4 + i * 8, 0, -HALF - 3.5));
-    for (let i = 0; i < 8; i++) this.palm(new THREE.Vector3(-HALF - 3.5, 0, -HALF + 10 + i * 8));
+    for (let i = 0; i < 60; i++) {
+      const side = r() < 0.5;
+      trees.bush(new THREE.Vector3(side ? rand(-HALF, HALF + 40) : HALF + rand(3, 30), 0, side ? HALF + rand(3, 30) : rand(-HALF, HALF + 40)), rand(0.8, 1.6));
+    }
+    trees.build(s);
 
-    // Traffic.
-    const carColors = [0xff6b6b, 0xffd166, 0x06d6a0, 0x118ab2, 0xffffff, 0xf78c6b, 0x8d99ae, 0x2f6bff];
-    for (let i = 0; i < 14; i++) {
+    // Wildlife: deer along the trails, rabbits around the thickets.
+    for (let i = 0; i < 9; i++) {
       const axis = i % 2 ? "x" : "z";
       const line = pick([0, 2, 4, 6]);
       const dir = Math.random() < 0.5 ? 1 : -1;
-      const car = this.car(pick(carColors));
-      this.cars.push({ mesh: car, axis, line, dir, speed: rand(5, 9), t: Math.random() });
-      s.add(car);
+      this.cars.push({ mesh: this.deer(i % 3 === 0), axis, line, dir, speed: rand(2.2, 3.6), t: Math.random() });
+      s.add(this.cars[this.cars.length - 1].mesh);
     }
-    // Pedestrians strolling around blocks.
-    for (let i = 0; i < 22; i++) {
+    for (let i = 0; i < 14; i++) {
       const block = { x: pick([1, 3, 5]), y: pick([1, 3, 5]) };
-      const p = this.pedestrian();
-      this.peds.push({ mesh: p.mesh, legs: p.legs, block, t: Math.random(), speed: rand(0.012, 0.022) * (Math.random() < 0.5 ? 1 : -1) });
+      const p = this.rabbit();
+      this.peds.push({ mesh: p.mesh, legs: p.legs, block, t: Math.random(), speed: rand(0.01, 0.018) * (Math.random() < 0.5 ? 1 : -1) });
       s.add(p.mesh);
     }
-    // Clouds (their shadows drift over the city).
+    // Birds circling over the lake.
+    for (let f = 0; f < 3; f++) {
+      const flock = new THREE.Group();
+      for (let k = 0; k < 5; k++) {
+        const bird = new THREE.Group();
+        const wingM = mat(0x2b2f3a);
+        const l = box(1.1, 0.06, 0.35, wingM, false);
+        l.position.x = -0.5;
+        l.rotation.z = 0.35;
+        const rt = l.clone();
+        rt.position.x = 0.5;
+        rt.rotation.z = -0.35;
+        bird.add(l, rt);
+        bird.position.set(k * 1.6 - 3, k % 2 ? 0.5 : 0, Math.abs(k - 2) * 1.4);
+        flock.add(bird);
+      }
+      flock.userData = { phase: f * 2.1, radius: 70 + f * 20, height: 30 + f * 6 };
+      this.flocks.push(flock);
+      s.add(flock);
+    }
+    // Clouds.
     const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.92 });
     for (let i = 0; i < 6; i++) {
       const cl = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), cloudMat);
@@ -681,353 +760,292 @@ export class City3D {
       this.clouds.push(cl);
       s.add(cl);
     }
+    // Fireflies, out at dusk.
+    const ffGeo = new THREE.BufferGeometry();
+    const ffPos = new Float32Array(180 * 3);
+    for (let i = 0; i < 180; i++) {
+      ffPos[i * 3] = rand(-HALF - 10, HALF + 30);
+      ffPos[i * 3 + 1] = rand(0.8, 5);
+      ffPos[i * 3 + 2] = rand(-HALF - 10, HALF + 30);
+    }
+    ffGeo.setAttribute("position", new THREE.BufferAttribute(ffPos, 3));
+    this.fireflies = new THREE.Points(
+      ffGeo,
+      new THREE.PointsMaterial({ color: 0xfff27a, size: 0.55, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }),
+    );
+    this.fireflies.userData.base = ffPos.slice();
+    s.add(this.fireflies);
   }
 
-  private buildBlock(b: Pos) {
-    const s = this.scene;
+  /** A block of dense forest: trees, bushes and rocks styled by district. */
+  private buildThicket(b: Pos, trees: Batch) {
     const c0 = cellCenter(b);
-    const dIdx = same(b, { x: 3, y: 3 }) ? -1 : districtOf(b);
-    const tint = dIdx < 0 ? 0xf3e9d2 : new THREE.Color(C.sidewalk).lerp(new THREE.Color(DISTRICTS[dIdx].color), 0.12).getHex();
-    const walk = box(B - 0.6, 0.45, B - 0.6, mat(tint), false);
-    walk.position.set(c0.x, 0.22, c0.z);
-    const curb = box(B - 0.2, 0.3, B - 0.2, mat(C.curb), false);
-    curb.position.set(c0.x, 0.15, c0.z);
-    s.add(curb, walk);
-    const lot = B - 4;
+    const d = districtOf(b);
     const r = seeded(b.x * 31 + b.y * 7 + 3);
-    const top = 0.45;
-    const g = new THREE.Group();
-    g.position.set(c0.x, top, c0.z);
-    s.add(g);
-
-    // Trees on the sidewalk corners.
-    for (const [sx, sz] of [
-      [-1, -1],
-      [1, 1],
-    ])
-      this.tree(new THREE.Vector3(c0.x + sx * (B / 2 - 1.1), top, c0.z + sz * (B / 2 - 1.1)), 0.55);
-
-    if (dIdx === -1) {
-      // The Vault: stone hall, columns, a golden dome.
-      const stone = mat(0xf5efe1);
-      const base = box(lot, 1.2, lot, mat(0xe2d6bd));
-      base.position.y = 0.6;
-      const hall = box(lot - 2, 4.5, lot - 2.5, stone);
-      hall.position.y = 3.4;
-      const roof = box(lot - 1.2, 0.8, lot - 1.6, mat(0xe2d6bd));
-      roof.position.y = 6;
-      const dome = new THREE.Mesh(
-        new THREE.SphereGeometry(2.9, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2),
-        mat(C.gold, { metalness: 0.75, roughness: 0.25, emissive: 0x7a4b00, emissiveIntensity: 0.25 }),
-      );
-      dome.position.y = 6.4;
-      dome.castShadow = true;
-      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.35, 2, 12), mat(C.gold, { metalness: 0.8, roughness: 0.2 }));
-      spire.position.y = 10;
-      g.add(base, hall, roof, dome, spire);
-      for (let i = 0; i < 4; i++)
-        for (let k = 0; k < 4; k++) {
-          if (k > 0 && k < 3 && i > 0 && i < 3) continue;
-          const col = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 4.5, 12), stone);
-          col.position.set(-lot / 2 + 0.7 + (i * (lot - 1.4)) / 3, 3.4, -lot / 2 + 0.7 + (k * (lot - 1.4)) / 3);
-          col.castShadow = true;
-          g.add(col);
-        }
-      const sign = textSprite("VAULT", { color: "#7a4b00", bg: "#fff3cf", size: 40, border: "#1c1d26" });
-      sign.position.set(0, 13, 0);
-      g.add(sign);
-      return;
+    const mound = box(B - 0.8, 0.5, B - 0.8, mat(d === 3 ? 0x9aa86a : C.mossDark), false);
+    mound.position.set(c0.x, 0.25, c0.z);
+    this.scene.add(mound);
+    const kinds: TreeKind[][] = [
+      ["birch", "birch", "oak"], // Lakeside
+      ["pine", "pine", "pine"], // Pinewood
+      ["oak", "oak", "pine"], // Mossy Hollow
+      ["autumn", "autumn", "pine"], // Ridge
+    ];
+    const count = 7 + Math.floor(r() * 4);
+    for (let i = 0; i < count; i++) {
+      const p = new THREE.Vector3(c0.x + (r() - 0.5) * (B - 3.5), 0.5, c0.z + (r() - 0.5) * (B - 3.5));
+      trees.tree(kinds[d][Math.floor(r() * 3)], p, 1.1 + r() * 0.9, r);
     }
-
-    const district = DISTRICTS[dIdx];
-    if (dIdx === 0) {
-      // Docks: warehouses with gabled roofs, stacks of containers, a crane.
-      const ware = (x: number, z: number, wd: number, d: number, color: number) => {
-        const body = box(wd, 3.4, d, mat(color));
-        body.position.set(x, 1.7, z);
-        const roof = new THREE.Mesh(new THREE.CylinderGeometry(d / 1.7, d / 1.7, wd, 3, 1), mat(0x8a929e));
-        roof.rotation.z = Math.PI / 2;
-        roof.rotation.x = Math.PI / 6;
-        roof.scale.set(1, 1, 0.55);
-        roof.position.set(x, 3.4 + 0.35, z);
-        roof.castShadow = true;
-        const door = box(1.8, 2.2, 0.1, mat(0x3d4250));
-        door.position.set(x, 1.1, z + d / 2 + 0.05);
-        g.add(body, roof, door);
-      };
-      ware(-1.6, -2, 5.2, 4.2, pick([0xb8c4d1, 0xd7c7a8, 0xa5b7a3]));
-      const cc = [0xff6b6b, 0x2f6bff, 0x06d6a0, 0xffd166, 0xf78c6b];
-      for (let i = 0; i < 6; i++) {
-        const c = box(2.6, 1.2, 1.1, mat(cc[Math.floor(r() * cc.length)]));
-        c.position.set(1.6 + (i % 2) * 0.1, 0.6 + Math.floor(i / 2) * 1.2, 1.8 + (i % 2) * 1.2);
-        g.add(c);
+    for (let i = 0; i < 6; i++) trees.bush(new THREE.Vector3(c0.x + (r() - 0.5) * (B - 1.5), 0.5, c0.z + (r() - 0.5) * (B - 1.5)), 0.7 + r() * 0.6);
+    const rocks = d === 3 ? 5 : 2;
+    for (let i = 0; i < rocks; i++) trees.rock(new THREE.Vector3(c0.x + (r() - 0.5) * (B - 2), 0.5, c0.z + (r() - 0.5) * (B - 2)), 0.6 + r() * 1.2);
+    if (d === 2)
+      for (let i = 0; i < 4; i++) {
+        const at = new THREE.Vector3(c0.x + (r() - 0.5) * (B - 2), 0.5, c0.z + (r() - 0.5) * (B - 2));
+        const stem = box(0.22, 0.5, 0.22, mat(0xf4ecd8), false);
+        stem.position.copy(at).setY(0.75);
+        const capM = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat(0xe2463b, { emissive: 0x6b0f0a, emissiveIntensity: 0.2 }));
+        capM.position.copy(at).setY(0.95);
+        this.scene.add(stem, capM);
       }
-      if (b.x === 1 && b.y === 1) {
-        const crane = new THREE.Group();
-        const leg = box(0.4, 9, 0.4, mat(0xffb020));
-        leg.position.y = 4.5;
-        const arm = box(8, 0.4, 0.4, mat(0xffb020));
-        arm.position.set(2.5, 9, 0);
-        const cable = box(0.06, 3, 0.06, mat(0x222222));
-        cable.position.set(5.5, 7.5, 0);
-        crane.add(leg, arm, cable);
-        crane.position.set(-3.4, 0, 3.2);
-        g.add(crane);
-      } else {
-        ware(-1.8, 2.6, 4, 3.4, pick([0xc9b79c, 0xb8c4d1]));
-      }
-    } else if (dIdx === 1) {
-      // Uptown: glass towers with lit windows, a helipad and a rooftop pool.
-      const towers = [
-        { x: -1.9, z: -1.9, wd: 3.6, d: 3.6, h: 14 + r() * 8 },
-        { x: 2, z: -1.6, wd: 3.2, d: 4, h: 9 + r() * 5 },
-        { x: 0, z: 2.4, wd: 7.2, d: 3, h: 6 + r() * 3 },
-      ];
-      towers.forEach((t, i) => {
-        const tex = facade(6, Math.round(t.h / 1.3), pick(["#c9d6ff", "#d9cffd", "#bfe3f0"]), "#5b74c9", b.x * 13 + i);
-        tex.map.wrapS = tex.map.wrapT = THREE.RepeatWrapping;
-        const m = new THREE.MeshStandardMaterial({
-          map: tex.map,
-          emissiveMap: tex.emissiveMap,
-          emissive: 0xffd27a,
-          emissiveIntensity: 0,
-          roughness: 0.35,
-          metalness: 0.2,
-        });
-        this.windowMats.push(m);
-        const tw = box(t.wd, t.h, t.d, m);
-        tw.position.set(t.x, t.h / 2, t.z);
-        const cap = box(t.wd + 0.3, 0.4, t.d + 0.3, mat(0x51597a));
-        cap.position.set(t.x, t.h + 0.2, t.z);
-        g.add(tw, cap);
-        if (i === 0) {
-          const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 0.1, 24), mat(0x2b2f3a));
-          pad.position.set(t.x, t.h + 0.45, t.z);
-          const hMark = textSprite("H", { color: "#fff", size: 40 });
-          hMark.position.set(t.x, t.h + 1.4, t.z);
-          hMark.scale.multiplyScalar(0.5);
-          g.add(pad, hMark);
-        }
-        if (i === 2) {
-          const pool = box(4, 0.15, 1.6, mat(0x4fd1ff, { roughness: 0.1, emissive: 0x0a6f9c, emissiveIntensity: 0.3 }), false);
-          pool.position.set(t.x, t.h + 0.45, t.z);
-          g.add(pool);
-        }
-      });
-    } else if (dIdx === 2) {
-      // Market: little shops with striped awnings, stalls and crates of fruit.
-      const shopColors = [0xffd1dc, 0xfff0b3, 0xc8f2d4, 0xd6e4ff, 0xffd8b0];
-      const awn = [
-        ["#ff4d5e", "#ffffff"],
-        ["#2f6bff", "#ffffff"],
-        ["#06a77d", "#ffffff"],
-        ["#ffb020", "#ffffff"],
-      ];
-      const spots = [
-        [-2.3, -2.3],
-        [2.3, -2.3],
-        [-2.3, 2.3],
-        [2.3, 2.3],
-      ];
-      spots.forEach(([x, z], i) => {
-        const h = 3 + r() * 2.5;
-        const tex = facade(3, 3, "#" + new THREE.Color(shopColors[i % 5]).getHexString(), "#6d8fd8", b.y * 5 + i);
-        const m = new THREE.MeshStandardMaterial({ map: tex.map, emissiveMap: tex.emissiveMap, emissive: 0xffd27a, emissiveIntensity: 0, roughness: 0.8 });
-        this.windowMats.push(m);
-        const shop = box(3.8, h, 3.8, m);
-        shop.position.set(x, h / 2, z);
-        const roof = box(4, 0.3, 4, mat(0x9aa3b5));
-        roof.position.set(x, h + 0.15, z);
-        const a = awn[i % awn.length];
-        const awning = box(3.8, 0.12, 1.3, new THREE.MeshStandardMaterial({ map: stripes(a[0], a[1]) }));
-        const face = Math.sign(z) || 1;
-        awning.position.set(x, 2.3, z + face * 2.4);
-        awning.rotation.x = face * 0.35;
-        g.add(shop, roof, awning);
-      });
-      for (let i = 0; i < 3; i++) {
-        const crate = box(0.8, 0.5, 0.8, mat(pick([0xff6b6b, 0xffd166, 0x06d6a0, 0xf78c6b])));
-        crate.position.set(-0.8 + i * 0.8, 0.25, 0);
-        g.add(crate);
-      }
-    } else {
-      // Old Town: terracotta-roofed houses around a courtyard with a fountain.
-      const walls = [0xfff4e3, 0xffe6c7, 0xf7dcc0, 0xfde8d7];
-      const spots = [
-        [-2.4, -2.4],
-        [2.4, -2.4],
-        [-2.4, 2.4],
-        [2.4, 2.4],
-      ];
-      spots.forEach(([x, z], i) => {
-        const h = 3 + r() * 1.6;
-        const tex = facade(3, 2, "#" + new THREE.Color(walls[i]).getHexString(), "#3f5f8f", b.x + i * 3);
-        const m = new THREE.MeshStandardMaterial({ map: tex.map, emissiveMap: tex.emissiveMap, emissive: 0xffd27a, emissiveIntensity: 0, roughness: 0.9 });
-        this.windowMats.push(m);
-        const house = box(3.6, h, 3.6, m);
-        house.position.set(x, h / 2, z);
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(2.9, 2, 4), mat(0xd8643c));
-        roof.rotation.y = Math.PI / 4;
-        roof.position.set(x, h + 1, z);
-        roof.castShadow = true;
-        g.add(house, roof);
-      });
-      const fountain = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.3, 0.6, 20), mat(0xd9d2c3));
-      fountain.position.y = 0.3;
-      const water = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.62, 20), mat(0x4fc3dc, { roughness: 0.1 }));
-      water.position.y = 0.32;
-      g.add(fountain, water);
+    // District sign on the corner thicket.
+    if (b.x === (d & 1 ? 5 : 1) && b.y === (d & 2 ? 5 : 1)) {
+      const sign = textSprite(DISTRICTS[d].name.toUpperCase(), { color: "#fff", bg: DISTRICTS[d].color, size: 30 });
+      sign.scale.multiplyScalar(0.55);
+      sign.position.set(c0.x + B / 2 - 2, 2.4, c0.z + B / 2 - 0.4);
+      this.scene.add(sign);
     }
-    const sign = textSprite(district.name.toUpperCase(), { color: "#fff", bg: district.color, size: 30 });
-    sign.scale.multiplyScalar(0.55);
-    sign.position.set(B / 2 - 2, 1.6, B / 2 - 0.4);
-    if (b.x === (dIdx & 1 ? 5 : 1) && b.y === (dIdx & 2 ? 5 : 1)) g.add(sign);
   }
 
-  private buildHideout(crew: Crew) {
+  /** The old shrine in the middle: stone ruins around a glowing lantern. */
+  private buildShrine() {
+    const c0 = cellCenter(SHRINE);
+    const g = new THREE.Group();
+    g.position.copy(c0);
+    const stone = mat(C.stone, { flatShading: true });
+    const base = box(B - 1.2, 0.8, B - 1.2, mat(0xa8a293), false);
+    base.position.y = 0.4;
+    const step = box(B - 3.5, 0.6, B - 3.5, stone, false);
+    step.position.y = 1.1;
+    g.add(base, step);
+    for (const [px, pz, h] of [
+      [-3.6, -3.6, 5.2],
+      [3.6, -3.6, 4.2],
+      [-3.6, 3.6, 2.2],
+      [3.6, 3.6, 5.2],
+    ]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.85, h, 8), stone);
+      col.position.set(px, 1.4 + h / 2, pz);
+      col.castShadow = true;
+      g.add(col);
+      if (h > 3) {
+        const top = box(2, 0.45, 2, stone);
+        top.position.set(px, 1.4 + h + 0.22, pz);
+        g.add(top);
+      }
+    }
+    const lintel = box(9.2, 0.7, 1.6, stone);
+    lintel.position.set(0, 7.0, 3.6);
+    g.add(lintel);
+    // Ivy on the stones.
+    for (let i = 0; i < 14; i++) {
+      const ivy = new THREE.Mesh(new THREE.IcosahedronGeometry(0.5, 0), mat(0x3f8f45, { flatShading: true }));
+      ivy.position.set(rand(-4.5, 4.5), rand(0.9, 2.2), rand(-4.5, 4.5));
+      g.add(ivy);
+    }
+    // Pedestal and the great lantern.
+    const ped = box(1.8, 1.8, 1.8, stone);
+    ped.position.y = 2.3;
+    const glowM = mat(0xfff1c1, { emissive: 0xffb347, emissiveIntensity: 1.4 });
+    this.lampMats.push(glowM);
+    const lantern = box(1.3, 1.7, 1.3, glowM);
+    lantern.position.y = 4.1;
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.25, 0.9, 4), mat(0x3a2a1a));
+    roof.position.y = 5.4;
+    roof.rotation.y = Math.PI / 4;
+    g.add(ped, lantern, roof);
+    const light = new THREE.PointLight(0xffb347, 6, 26, 1.4);
+    light.position.y = 4.2;
+    g.add(light);
+    this.lampLights.push(light);
+    this.scene.add(g);
+    const sign = textSprite("SHRINE", { color: "#5b3b00", bg: "#fff3cf", size: 40, border: "#1c1d26" });
+    sign.scale.multiplyScalar(0.6);
+    sign.position.set(c0.x, 9.6, c0.z);
+    this.scene.add(sign);
+  }
+
+  /** A crew's camp just outside its corner: tent, campfire, flag. */
+  private buildCamp(crew: Crew) {
     const h = HOME[crew];
     const c0 = cellCenter(h);
     const color = new THREE.Color(CREWS[crew].color);
     const out = crew === 0 ? new THREE.Vector3(-1, 0, 1) : new THREE.Vector3(1, 0, -1);
-    // Garage just outside the city corner.
     const g = new THREE.Group();
-    g.position.copy(c0).addScaledVector(out, 8.5);
-    const body = box(7, 4, 6, mat(0xf3efe6));
-    body.position.y = 2;
-    const door = box(4.2, 3, 0.2, mat(color.getHex(), { emissive: color.getHex(), emissiveIntensity: 0.15 }));
-    door.position.set(0, 1.5, crew === 0 ? -3.05 : 3.05);
-    const roof = box(7.6, 0.5, 6.6, mat(0x2b2f3a));
-    roof.position.y = 4.25;
-    const neon = box(5, 0.6, 0.25, mat(color.getHex(), { emissive: color.getHex(), emissiveIntensity: 1.4 }));
-    neon.position.set(0, 3.7, crew === 0 ? -3.2 : 3.2);
-    g.add(body, door, roof, neon);
+    g.position.copy(c0).addScaledVector(out, 9);
+    const tent = new THREE.Mesh(new THREE.ConeGeometry(4, 5, 4), mat(color.getHex(), { flatShading: true }));
+    tent.position.set(-1.5, 2.5, 0);
+    tent.rotation.y = Math.PI / 4;
+    tent.castShadow = true;
+    const flap = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 2.6), mat(0x2b2f3a, { side: THREE.DoubleSide }));
+    flap.position.set(-1.5 + 1.45, 1.3, 1.45);
+    flap.rotation.y = Math.PI / 4;
+    g.add(tent, flap);
+    // Campfire.
+    const logM = mat(0x6b4423);
+    for (let k = 0; k < 3; k++) {
+      const log = box(2.2, 0.35, 0.35, logM);
+      log.position.set(2.6, 0.25, 0);
+      log.rotation.y = (k * Math.PI) / 3;
+      g.add(log);
+    }
+    const flameM = mat(0xffa53b, { emissive: 0xff7a1a, emissiveIntensity: 2.2, transparent: true, opacity: 0.95 });
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.7, 1.8, 6), flameM);
+    flame.position.set(2.6, 1.2, 0);
+    const fireLight = new THREE.PointLight(0xff8a3b, 4, 18, 1.5);
+    fireLight.position.set(2.6, 2, 0);
+    g.add(flame, fireLight);
+    this.fires.push({ flame, light: fireLight });
+    for (const z of [-2, 2]) {
+      const seat = box(2.4, 0.6, 0.7, logM);
+      seat.position.set(2.6, 0.3, z);
+      g.add(seat);
+    }
+    // Flag.
+    const pole = box(0.18, 6, 0.18, mat(0x6b4423));
+    pole.position.set(-4.8, 3, -2.4);
+    const flag = box(2.2, 1.3, 0.08, mat(color.getHex(), { emissive: color.getHex(), emissiveIntensity: 0.25 }));
+    flag.position.set(-3.65, 5.3, -2.4);
+    g.add(pole, flag);
+    this.flags.push(flag);
     g.lookAt(c0.x, 0, c0.z);
     this.scene.add(g);
-    const tag = textSprite(`${CREWS[crew].name.toUpperCase()} HIDEOUT`, { color: "#fff", bg: CREWS[crew].color, size: 30, border: "#1c1d26" });
+    const tag = textSprite(`${CREWS[crew].name.toUpperCase()} CAMP`, { color: "#fff", bg: CREWS[crew].color, size: 30, border: "#1c1d26" });
     tag.scale.multiplyScalar(0.6);
-    tag.position.copy(c0).addScaledVector(out, 8.5).setY(7.5);
+    tag.position.copy(c0).addScaledVector(out, 9).setY(8);
     this.scene.add(tag);
-    // Pad on the home cell.
-    const pad = new THREE.Mesh(
-      new THREE.RingGeometry(2.2, 3, 48),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }),
-    );
+    // Ring on the home cell.
+    const pad = new THREE.Mesh(new THREE.RingGeometry(2.2, 3, 48), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }));
     pad.rotation.x = -Math.PI / 2;
-    pad.position.set(c0.x, 0.04, c0.z);
+    pad.position.set(c0.x, 0.12, c0.z);
     this.scene.add(pad);
   }
 
-  private buildChest(at: Pos) {
+  /** One of the 8 cells where the treasure may be buried: a dirt mound that can be dug. */
+  private buildSpot(at: Pos) {
     const c0 = cellCenter(at);
     const group = new THREE.Group();
     group.position.copy(c0);
+    const earth = mat(0x8a5a33, { flatShading: true });
+    const mound = new THREE.Mesh(new THREE.SphereGeometry(1.5, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), earth);
+    mound.scale.y = 0.45;
+    mound.position.y = 0.1;
+    const hole = new THREE.Group();
+    const pit = new THREE.Mesh(new THREE.CircleGeometry(1.4, 20), new THREE.MeshBasicMaterial({ color: 0x2a1a0e }));
+    pit.rotation.x = -Math.PI / 2;
+    pit.position.y = 0.13;
+    const pile = new THREE.Mesh(new THREE.SphereGeometry(0.9, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2), earth);
+    pile.scale.y = 0.6;
+    pile.position.set(1.9, 0.1, 0.6);
+    const shovel = new THREE.Group();
+    const handle = box(0.14, 2.6, 0.14, mat(0x9c5b2e));
+    handle.position.y = 1.3;
+    const blade = box(0.6, 0.7, 0.08, mat(0x9aa3ad, { metalness: 0.6, roughness: 0.35 }));
+    blade.position.y = 0.2;
+    shovel.add(handle, blade);
+    shovel.position.set(2.1, 0.2, -0.6);
+    shovel.rotation.z = 0.35;
+    hole.add(pit, pile, shovel);
+    // The treasure chest, shown once found.
+    const chest = new THREE.Group();
     const wood = mat(C.wood, { roughness: 0.7 });
-    const goldM = mat(C.gold, { metalness: 0.7, roughness: 0.3, emissive: 0x8a5a00, emissiveIntensity: 0.4 });
-    const base = box(2.4, 1.3, 1.7, wood);
-    base.position.y = 0.65;
-    const band = box(2.5, 0.22, 1.8, goldM);
-    band.position.y = 1.0;
-    const lid = new THREE.Object3D();
-    lid.position.set(0, 1.3, -0.85);
-    const lidMesh = box(2.4, 0.6, 1.7, wood);
-    lidMesh.position.set(0, 0.3, 0.85);
-    const lidBand = box(2.5, 0.16, 1.8, goldM);
-    lidBand.position.set(0, 0.52, 0.85);
-    const lock = box(0.45, 0.55, 0.14, goldM);
-    lock.position.set(0, 0.05, 1.72);
-    lid.add(lidMesh, lidBand, lock);
+    const goldM = mat(C.gold, { metalness: 0.7, roughness: 0.3, emissive: 0x8a5a00, emissiveIntensity: 0.5 });
+    const cb = box(2, 1.1, 1.4, wood);
+    cb.position.y = 0.55;
+    const band = box(2.1, 0.2, 1.5, goldM);
+    band.position.y = 0.85;
+    const lid = box(2, 0.5, 1.4, wood);
+    lid.position.set(0, 1.5, -0.6);
+    lid.rotation.x = -1.1;
+    const coins = new THREE.Mesh(new THREE.SphereGeometry(0.8, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), goldM);
+    coins.scale.y = 0.5;
+    coins.position.y = 1.05;
+    chest.add(cb, band, lid, coins);
     const glow = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.3, 2.3, 0.05, 40),
-      new THREE.MeshBasicMaterial({ color: C.gold, transparent: true, opacity: 0.35, depthWrite: false }),
+      new THREE.CylinderGeometry(2.4, 2.4, 0.05, 40),
+      new THREE.MeshBasicMaterial({ color: C.gold, transparent: true, opacity: 0.3, depthWrite: false }),
     );
-    glow.position.y = 0.05;
+    glow.position.y = 0.14;
     const mark = textSprite("?", { color: "#7a4b00", bg: "#ffe08a", size: 56, border: "#1c1d26" });
-    mark.scale.multiplyScalar(0.55);
-    mark.position.y = 3.6;
-    group.add(mark);
-    group.add(base, band, lid, glow);
-    group.scale.setScalar(1.35);
+    mark.scale.multiplyScalar(0.45);
+    mark.position.y = 3.4;
+    group.add(mound, hole, chest, glow, mark);
+    group.scale.setScalar(1.2);
     this.scene.add(group);
-    this.chestMeshes.push({ group, lid, glow, mark, state: "closed", open: 0 });
+    this.spotMeshes.push({ group, mound, hole, chest, glow, mark, state: "possible" });
   }
 
-  private tree(at: THREE.Vector3, scale = 1) {
-    const trunk = box(0.35, 1.6, 0.35, mat(0x8b5a2b));
-    trunk.position.set(at.x, at.y + 0.8 * scale, at.z);
-    trunk.scale.setScalar(scale);
-    const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(1.3, 0), mat(pick([0x5cb85c, 0x4caf50, 0x6cc070, 0x3f9b4f]), { flatShading: true }));
-    crown.position.set(at.x, at.y + 2.4 * scale, at.z);
-    crown.scale.setScalar(scale);
-    crown.castShadow = true;
-    crown.userData.sway = rand(0, 6);
-    this.scene.add(trunk, crown);
-  }
-
-  private palm(at: THREE.Vector3) {
+  private deer(antlers: boolean) {
     const g = new THREE.Group();
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 5, 8), mat(0xb08350));
-    trunk.position.y = 2.5;
-    trunk.rotation.z = 0.12;
-    trunk.castShadow = true;
-    g.add(trunk);
-    for (let i = 0; i < 6; i++) {
-      const leaf = box(2.8, 0.08, 0.7, mat(0x3fa34d), true);
-      leaf.position.set(Math.cos((i / 6) * Math.PI * 2) * 1.2 + 0.3, 5, Math.sin((i / 6) * Math.PI * 2) * 1.2);
-      leaf.rotation.y = -(i / 6) * Math.PI * 2;
-      leaf.rotation.z = -0.35;
-      g.add(leaf);
-    }
-    g.position.copy(at);
-    g.userData.sway = rand(0, 6);
-    this.scene.add(g);
-  }
-
-  private car(color: number) {
-    const g = new THREE.Group();
-    const body = box(3.6, 0.9, 1.7, mat(color, { roughness: 0.35, metalness: 0.3 }));
-    body.position.y = 0.75;
-    const cabin = box(2, 0.75, 1.5, mat(0x2c3e50, { roughness: 0.15, metalness: 0.4 }));
-    cabin.position.set(-0.2, 1.5, 0);
-    const roofTop = box(1.9, 0.12, 1.45, mat(color));
-    roofTop.position.set(-0.2, 1.92, 0);
-    g.add(body, cabin, roofTop);
-    const wheelM = mat(0x1c1d26);
-    for (const [x, z] of [
-      [1.1, 0.85],
-      [-1.1, 0.85],
-      [1.1, -0.85],
-      [-1.1, -0.85],
-    ]) {
-      const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.3, 12), wheelM);
-      wh.rotation.x = Math.PI / 2;
-      wh.position.set(x, 0.38, z);
-      g.add(wh);
-    }
-    const lights = box(0.1, 0.25, 1.3, mat(0xfff6d5, { emissive: 0xfff0b0, emissiveIntensity: 0.8 }), false);
-    lights.position.set(1.81, 0.85, 0);
-    g.add(lights);
-    return g;
-  }
-
-  private pedestrian() {
-    const g = new THREE.Group();
-    const shirt = mat(pick([0xff6b6b, 0xffd166, 0x06d6a0, 0x118ab2, 0xf78c6b, 0x9b5de5, 0xffffff]));
-    const torso = box(0.5, 0.65, 0.32, shirt);
-    torso.position.y = 1.1;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), mat(pick([0xf1c7a5, 0xc68863, 0x8d5524, 0xe0ac69])));
-    head.position.y = 1.62;
-    head.castShadow = true;
+    const fur = mat(0xa86b3c);
+    const body = box(2.4, 1.1, 0.9, fur);
+    body.position.y = 1.7;
+    const neck = box(0.45, 1.1, 0.45, fur);
+    neck.position.set(1.05, 2.4, 0);
+    neck.rotation.z = -0.4;
+    const head = box(0.9, 0.55, 0.5, fur);
+    head.position.set(1.45, 2.95, 0);
+    const tail = box(0.25, 0.35, 0.3, mat(0xf4ecd8));
+    tail.position.set(-1.25, 2, 0);
+    g.add(body, neck, head, tail);
     const legs: THREE.Object3D[] = [];
-    for (const s of [-1, 1]) {
+    for (const [x, z] of [
+      [0.85, 0.3],
+      [0.85, -0.3],
+      [-0.85, 0.3],
+      [-0.85, -0.3],
+    ]) {
       const p = new THREE.Object3D();
-      p.position.set(0.12 * s, 0.78, 0);
-      const leg = box(0.16, 0.75, 0.2, mat(0x3a3f55));
-      leg.position.y = -0.38;
+      p.position.set(x, 1.2, z);
+      const leg = box(0.2, 1.2, 0.2, mat(0x7a4a24));
+      leg.position.y = -0.6;
       p.add(leg);
       g.add(p);
       legs.push(p);
     }
-    g.add(torso, head);
+    g.userData.legs = legs;
+    if (antlers)
+      for (const z of [-0.2, 0.2]) {
+        const a = box(0.1, 0.8, 0.1, mat(0xe8d9b5), false);
+        a.position.set(1.35, 3.5, z);
+        a.rotation.x = z * 2;
+        g.add(a);
+      }
+    return g;
+  }
+
+  private rabbit() {
+    const g = new THREE.Group();
+    const fur = mat(pick([0xe9e4da, 0xb9a48a, 0x8c7a66]));
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.45, 10, 8), fur);
+    body.scale.set(1.25, 0.95, 0.9);
+    body.position.y = 0.45;
+    body.castShadow = true;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), fur);
+    head.position.set(0.5, 0.78, 0);
+    const legs: THREE.Object3D[] = [];
+    for (const z of [-0.1, 0.1]) {
+      const ear = box(0.08, 0.5, 0.14, fur, false);
+      ear.position.set(0.45, 1.15, z);
+      g.add(ear);
+      const p = new THREE.Object3D();
+      p.position.set(-0.3, 0.3, z * 2);
+      g.add(p);
+      legs.push(p);
+    }
+    const tail = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), mat(0xffffff));
+    tail.position.set(-0.55, 0.55, 0);
+    g.add(body, head, tail);
     g.scale.setScalar(1.3);
     return { mesh: g, legs };
   }
@@ -1109,13 +1127,33 @@ export class City3D {
       this.planLine.visible = false;
     }
 
-    // Chests.
-    (v.chests ?? ["closed", "closed", "closed", "closed"]).forEach((s, i) => (this.chestMeshes[i].state = s));
+    // Treasure spots, and the ring your distance reading puts the treasure on.
+    (v.spots ?? SPOTS.map(() => "possible" as SpotState)).forEach((s, i) => (this.spotMeshes[i].state = s));
+    if (this.nearRing) {
+      this.scene.remove(this.nearRing);
+      this.nearRing.geometry.dispose();
+      this.nearRing = null;
+    }
+    const mine = v.units.find((u) => u.crew === v.me && u.label === "YOU");
+    if (v.mode === "game" && mine && v.near !== null && v.near !== undefined && v.near > 0) {
+      const n = v.near;
+      const x0 = lo(Math.max(0, mine.pos.x - n)) + 0.6;
+      const x1 = lo(Math.min(SIZE - 1, mine.pos.x + n)) + w(Math.min(SIZE - 1, mine.pos.x + n)) - 0.6;
+      const z0 = lo(Math.max(0, mine.pos.y - n)) + 0.6;
+      const z1 = lo(Math.min(SIZE - 1, mine.pos.y + n)) + w(Math.min(SIZE - 1, mine.pos.y + n)) - 0.6;
+      const pts = [new THREE.Vector3(x0, 0.6, z0), new THREE.Vector3(x1, 0.6, z0), new THREE.Vector3(x1, 0.6, z1), new THREE.Vector3(x0, 0.6, z1)];
+      this.nearRing = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineDashedMaterial({ color: C.gold, dashSize: 1.6, gapSize: 0.9, transparent: true, opacity: 0.95 }),
+      );
+      this.nearRing.computeLineDistances();
+      this.scene.add(this.nearRing);
+    }
 
     // Beacon marker (persistent): a soft column over the last beacon's district.
     this.beaconMarker.clear();
     if (v.beacon !== null && v.beacon !== undefined && v.mode === "game") {
-      const at = v.beacon === 4 ? cellCenter({ x: 3, y: 3 }) : districtCenter(v.beacon);
+      const at = v.beacon === 4 ? cellCenter(SHRINE) : districtCenter(v.beacon);
       const col = new THREE.Mesh(
         new THREE.CylinderGeometry(2.4, 3.2, 40, 24, 1, true),
         new THREE.MeshBasicMaterial({ color: C.gold, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }),
@@ -1168,7 +1206,7 @@ export class City3D {
       m = new THREE.Mesh(new THREE.PlaneGeometry(w(p.x) - inset, w(p.y) - inset), new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
       m.rotation.x = -Math.PI / 2;
       const c0 = cellCenter(p);
-      m.position.set(c0.x, 0.07, c0.z);
+      m.position.set(c0.x, 0.16, c0.z);
       this.tiles.set(k, m);
     }
     (m.material as THREE.MeshBasicMaterial).opacity = opacity;
@@ -1188,6 +1226,10 @@ export class City3D {
       if (same(t, v.plan)) continue;
       this.tile(t, meColor, same(t, this.hover) ? 0.7 : 0.34, 1.2);
     }
+    // The ring your distance reading puts the treasure on.
+    const mine = v.units.find((u) => u.crew === v.me && u.label === "YOU");
+    if (v.mode === "game" && mine && v.near)
+      for (const p of streetCells) if (dist(p, mine.pos) === v.near && !(v.targets ?? []).some((t) => same(t, p))) this.tile(p, C.gold, 0.32, 1.6);
     if (v.plan) this.tile(v.plan, 0xffc23d, 0.85, 0.6);
     if (v.lastSeen) this.tile(v.lastSeen, 0xffb020, 0.45, 2);
   }
@@ -1236,13 +1278,13 @@ export class City3D {
     this.heliUntil = this.clock.elapsedTime + 6;
   }
 
-  fxChest(at: Pos, result: "empty" | "treasure") {
+  fxDig(at: Pos, result: "empty" | "treasure") {
     const p = cellCenter(at).setY(1.8);
     if (result === "treasure") {
       this.burst(p, 90, [0xffc23d, 0xfff1a8, 0xffffff], 12, -9, 1.6);
       this.ring(cellCenter(at), C.gold, 14, 1.2);
     } else {
-      this.burst(p, 40, [0xb7b2a6, 0xd9d4c7], 5, -4, 1.2);
+      this.burst(p, 45, [0x8a5a33, 0x6b4423, 0xb08a55], 6, -9, 1.1);
     }
   }
 
@@ -1374,6 +1416,7 @@ export class City3D {
     for (const m of this.lampMats) m.emissiveIntensity = 0.2 + lampOn * 3;
     for (const l of this.lampLights) l.intensity = lampOn * 22;
     for (const m of this.windowMats) m.emissiveIntensity = lampOn * 1.4;
+    (this.fireflies.material as THREE.PointsMaterial).opacity = THREE.MathUtils.smoothstep(d, 0.25, 0.7);
     this.bloom.strength = 0.3 + lampOn * 0.5;
 
     // Camera swoop into a new game.
@@ -1462,7 +1505,7 @@ export class City3D {
     }
     if (this.ghost.visible) this.ghost.rotation.y = t * 1.2;
 
-    // Attract mode: crews wander between chests and home.
+    // Attract mode: crews wander the trails.
     if (this.view.mode === "attract" && t > this.attractNext) {
       this.attractNext = t + 2.6;
       for (const crew of [0, 1] as Crew[]) {
@@ -1483,18 +1526,41 @@ export class City3D {
       }
     }
 
-    // Chests: lids, glow.
-    for (const ch of this.chestMeshes) {
-      const target = ch.state === "closed" ? 0 : 1;
-      ch.open = lerp(ch.open, target, Math.min(1, dt * 4));
-      ch.lid.rotation.x = -ch.open * 1.9;
-      const g = ch.glow.material as THREE.MeshBasicMaterial;
-      g.opacity = ch.state === "closed" ? 0.28 + Math.sin(t * 3 + ch.group.position.x) * 0.12 : 0;
-      ch.mark.visible = ch.state === "closed";
-      ch.mark.position.y = 3.6 + Math.sin(t * 2.5 + ch.group.position.x) * 0.25;
+    // Treasure spots: glowing "?" while possible, a dug hole when empty, the chest when found.
+    for (const sp of this.spotMeshes) {
+      const st = sp.state;
+      sp.mound.visible = st === "possible" || st === "ruled";
+      sp.hole.visible = st === "dug" || st === "found";
+      sp.chest.visible = st === "found";
+      sp.mark.visible = st === "possible";
+      sp.mark.position.y = 3.4 + Math.sin(t * 2.5 + sp.group.position.x) * 0.25;
+      const g = sp.glow.material as THREE.MeshBasicMaterial;
+      g.opacity = st === "possible" ? 0.26 + Math.sin(t * 3 + sp.group.position.x) * 0.12 : st === "found" ? 0.45 + Math.sin(t * 5) * 0.15 : 0;
+      (sp.mound as THREE.Mesh).scale.y = st === "ruled" ? 0.2 : 0.45;
+    }
+    // Campfires flicker, flags wave, fireflies drift, birds circle.
+    for (const f of this.fires) {
+      const k = 1 + Math.sin(t * 17 + f.flame.id) * 0.12 + Math.sin(t * 7.3) * 0.08;
+      f.flame.scale.set(1, k, 1);
+      f.light.intensity = 3.2 + k * 1.6 + this.dusk * 6;
+    }
+    for (const fl of this.flags) fl.rotation.y = Math.sin(t * 3 + fl.id) * 0.25;
+    if (this.fireflies.visible) {
+      const pos = this.fireflies.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const base = this.fireflies.userData.base as Float32Array;
+      for (let i = 0; i < pos.count; i++)
+        pos.setXYZ(i, base[i * 3] + Math.sin(t * 0.7 + i) * 1.2, base[i * 3 + 1] + Math.sin(t * 1.3 + i * 1.7) * 0.6, base[i * 3 + 2] + Math.cos(t * 0.6 + i) * 1.2);
+      pos.needsUpdate = true;
+    }
+    for (const fk of this.flocks) {
+      const { phase, radius, height } = fk.userData as { phase: number; radius: number; height: number };
+      const a = t * 0.15 + phase;
+      fk.position.set(Math.cos(a) * radius - 60, height, Math.sin(a) * radius - 60);
+      fk.rotation.y = -a;
+      fk.children.forEach((b, i) => (b.rotation.x = Math.sin(t * 9 + i) * 0.5));
     }
 
-    // Traffic.
+    // Deer wandering the trails.
     for (const car of this.cars) {
       car.t += (car.dir * car.speed * dt) / (SPAN + 20);
       if (car.t > 1) car.t -= 1;
@@ -1511,13 +1577,15 @@ export class City3D {
       }
       const edge = Math.min(car.t, 1 - car.t);
       car.mesh.scale.setScalar(THREE.MathUtils.clamp(edge * 25, 0, 1));
+      const legs = car.mesh.userData.legs as THREE.Object3D[] | undefined;
+      legs?.forEach((l, i) => (l.rotation.z = Math.sin(t * 8 + i * Math.PI * 0.5 + car.line) * 0.45));
     }
 
-    // Pedestrians around their block.
+    // Rabbits hopping around their thicket.
     for (const p of this.peds) {
       p.t = (p.t + p.speed * dt * 6 + 1) % 1;
       const c0 = cellCenter(p.block);
-      const half = B / 2 - 0.9;
+      const half = B / 2 + 0.7;
       const per = p.t * 4;
       const side = Math.floor(per);
       const f = per - side;
@@ -1527,7 +1595,7 @@ export class City3D {
         [half - f * 2 * half, half],
         [-half, half - f * 2 * half],
       ][side];
-      p.mesh.position.set(c0.x + pts[0], 0.45, c0.z + pts[1]);
+      p.mesh.position.set(c0.x + pts[0], 0.45 + Math.abs(Math.sin(t * 7 + p.block.x * 3)) * 0.6, c0.z + pts[1]);
       p.mesh.rotation.y = (-side * Math.PI) / 2 + (p.speed > 0 ? Math.PI / 2 : -Math.PI / 2);
       const sw = Math.sin(t * 10 + p.block.x) * 0.6;
       p.legs[0].rotation.x = sw;

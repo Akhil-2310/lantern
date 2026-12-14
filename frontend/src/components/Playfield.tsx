@@ -1,8 +1,8 @@
-// The play screen shared by on-chain games and offline practice: the 3D city, the order panel,
-// the private round report, tackle dice, the city radio feed and the post-game replay.
+// The play screen shared by on-chain games and offline practice: the 3D forest, the order panel,
+// the private round report, tackle dice, the forest radio feed and the post-game replay.
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CityMap, type CityFx } from "./CityMap";
-import type { ChestState, View3D } from "../game/City3D";
+import type { View3D } from "../game/City3D";
 import type { Report } from "../lib/engine";
 import {
   ACTIONS,
@@ -20,6 +20,8 @@ import {
   type Crew,
   type Pos,
   type RoundIntel,
+  type SpotState,
+  spotStates,
 } from "../lib/game";
 
 export type FeedItem = { round: number; icon: string; text: string; tone?: "good" | "bad" | "gold" | "info" };
@@ -33,7 +35,7 @@ export type Stage =
 
 export type Replay = {
   trails: [Pos[], Pos[]];
-  realChest: number;
+  treasure: Pos;
   rolls: [number, number][];
   holders: number[];
   verified: boolean | null;
@@ -49,7 +51,8 @@ export type PlayModel = {
   report: Report | null;
   reportRound: number;
   intel: RoundIntel[];
-  chests: ChestState[];
+  spots: SpotState[];
+  near: number | null; // my distance to the buried treasure (null once it's dug up)
   beacon: { district: number; round: number } | null;
   rivalName: string;
   deadline?: number;
@@ -76,7 +79,7 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
   const [hover, setHover] = useState<Pos | null>(null);
   const [trust, setTrust] = useState(true);
   const [showFog, setShowFog] = useState(true);
-  // Crew intro card while your character drops into the city at the start of a game.
+  // Crew intro card while your character drops into the forest at the start of a game.
   const [intro, setIntro] = useState(() => m.round <= 1 && !m.report && !m.replay && m.stage.kind !== "spectate" && m.stage.kind !== "over");
   useEffect(() => {
     if (!intro) return;
@@ -137,7 +140,7 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
         mode: "replay",
         me: m.me,
         units: [0, 1].map((c) => ({ crew: c as Crew, pos: at(c as Crew), carrying: holder === c + 1, label: c === m.me ? "YOU" : CREWS[c].name.toUpperCase() })),
-        chests: [0, 1, 2, 3].map((i) => (i === m.replay!.realChest ? "looted" : "empty")) as ChestState[],
+        spots: spotStates([], m.replay.treasure),
         trails: [0, 1].map((c) => ({ crew: c as Crew, path: m.replay!.trails[c].slice(0, step + 1) })),
         dusk: Math.min(1, step / MAX_ROUNDS),
       };
@@ -153,7 +156,8 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
       targets,
       possible: showFog && !seenNow && !spectating && m.stage.kind !== "over" ? possible : undefined,
       lastSeen: !seenNow && lastSeen?.seen ? lastSeen.seen : null,
-      chests: m.chests,
+      spots: m.spots,
+      near: m.near,
       beacon: m.beacon?.district ?? null,
       dusk: Math.min(1, (m.round - 1) / (MAX_ROUNDS - 1)),
     };
@@ -187,7 +191,7 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
             </div>
           )}
           {secondsLeft !== null && m.stage.kind !== "over" && !m.replay && (
-            <div className={`chip ${secondsLeft < 45 ? "hot" : ""}`}>⏱ {secondsLeft > 0 ? `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}` : "time's up"}</div>
+            <div className={`chip ${secondsLeft < 20 ? "hot" : ""}`}>⏱ {secondsLeft > 0 ? `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}` : "time's up"}</div>
           )}
           {m.carrying && !m.replay && <div className="chip gold">💰 You carry the treasure</div>}
         </div>
@@ -233,7 +237,7 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
               <small>You are</small>
               <b style={{ color: CREWS[m.me].color }}>{CREWS[m.me].name}</b>
               <span>
-                Dropped at the {m.me === 0 ? "Market" : "Uptown"} hideout. Find the real chest around the Vault and bring it home, unseen.
+                Your camp is in {m.me === 0 ? "Mossy Hollow" : "Pinewood"}. The treasure is buried somewhere around the shrine: your report tells you how far it is. Dig it up and bring it home.
               </span>
             </div>
           </div>
@@ -363,20 +367,26 @@ function ReportCard({
     return (
       <div className="card report">
         <h4>🔐 Your private report</h4>
-        <p className="muted small">After each round you decrypt a report only you can read: chests, scans, sightings and dice.</p>
+        <p className="muted small">After each round you decrypt a report only you can read: how far the treasure is, digs, scans, sightings and dice.</p>
       </div>
     );
   }
   const lines: { icon: string; text: ReactNode; tone?: string }[] = [];
-  if (report.chest === 2) lines.push({ icon: "💰", text: <b>You found the treasure! Get it home.</b>, tone: "gold" });
-  else if (report.chest === 1) lines.push({ icon: "📦", text: "This chest was empty." });
+  if (report.chest === 2) lines.push({ icon: "💰", text: <b>You dug up the treasure! Get it back to camp.</b>, tone: "gold" });
+  else if (report.chest === 1) lines.push({ icon: "🕳", text: <>Someone already dug here. <b>{rivalName} may have the treasure.</b></>, tone: "bad" });
+  else if (!report.carrying)
+    lines.push({
+      icon: "🏮",
+      text: report.near === 0 ? <b>The treasure is right under you.</b> : <>The treasure is <b>{report.near} {report.near === 1 ? "step" : "steps"}</b> away (on the gold ring).</>,
+      tone: "gold",
+    });
   if (report.scan) lines.push({ icon: "📡", text: <>Scan: {rivalName} reads as in <b>{DISTRICTS[report.scan - 1].name}</b></> });
   if (report.see) lines.push({ icon: "👀", text: <>{rivalName} spotted at <b>{cellName(report.see)}</b>{report.seeCarrying ? " carrying the treasure!" : ""}</>, tone: report.seeCarrying ? "bad" : undefined });
-  else lines.push({ icon: "🌫", text: `${rivalName} is not within 2 blocks.` });
+  else lines.push({ icon: "🌫", text: `${rivalName} is not within 2 steps.` });
   if (report.tackle === 1) lines.push({ icon: "💥", text: <b>You won the tackle ({report.myRoll} vs {report.theirRoll}).</b>, tone: "good" });
   if (report.tackle === 2) lines.push({ icon: "💥", text: <b>You were tackled ({report.myRoll} vs {report.theirRoll}).</b>, tone: "bad" });
   if (beacon && beacon.round === round)
-    lines.push({ icon: "🔦", text: beacon.district === 4 ? "Beacon: the treasure is still in the vault." : <>Beacon: the treasure is in <b>{DISTRICTS[beacon.district].name}</b></>, tone: "gold" });
+    lines.push({ icon: "🔦", text: beacon.district === 4 ? "Beacon: the treasure is still buried." : <>Beacon: the treasure is in <b>{DISTRICTS[beacon.district].name}</b></>, tone: "gold" });
   return (
     <div className="card report">
       <h4>
@@ -396,7 +406,7 @@ function Feed({ items }: { items: FeedItem[] }) {
   if (!items.length) return null;
   return (
     <div className="card feed">
-      <h4>📻 City radio</h4>
+      <h4>📻 Forest radio</h4>
       <div className="feed-list">
         {[...items].reverse().slice(0, 14).map((f, i) => (
           <div key={i} className={`feed-item ${f.tone ?? ""}`}>
@@ -417,7 +427,7 @@ function ReplayPanel({ replay, step, setStep, me }: { replay: Replay; step: numb
   return (
     <div className="card replay">
       <h3>🎞 The fog is lifted</h3>
-      <p className="muted small">Every hidden move, chest and dice roll{replay.practice ? "." : ", decrypted publicly with Zama's KMS proofs."}</p>
+      <p className="muted small">Every hidden move, the treasure's spot and every dice roll{replay.practice ? "." : ", decrypted publicly with Zama's KMS proofs."}</p>
       <div className={`verify ${replay.verified ? "ok" : replay.verified === false ? "bad" : ""}`}>
         {replay.practice
           ? "Practice replay from the local engine"
@@ -433,10 +443,10 @@ function ReplayPanel({ replay, step, setStep, me }: { replay: Replay; step: numb
           Round <b>{step}</b>
         </div>
         <div>
-          Real chest: <b>{cellName({ x: replay.realChest & 1 ? 4 : 2, y: replay.realChest & 2 ? 4 : 2 })}</b>
+          Buried at: <b>{cellName(replay.treasure)}</b>
         </div>
         <div>
-          Treasure: <b>{holder === 0 ? "in the vault" : holder - 1 === me ? "with you" : `with ${CREWS[holder - 1].name}`}</b>
+          Treasure: <b>{holder === 0 ? "still buried" : holder - 1 === me ? "with you" : `with ${CREWS[holder - 1].name}`}</b>
         </div>
         {roll && roll[0] > 0 && (
           <div>

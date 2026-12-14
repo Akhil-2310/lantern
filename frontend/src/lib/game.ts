@@ -30,19 +30,22 @@ export const HOME: [Pos, Pos] = [
   { x: 0, y: 6 },
   { x: 6, y: 0 },
 ];
-export const CHESTS: Pos[] = [0, 1, 2, 3].map((i) => ({ x: i & 1 ? 4 : 2, y: i & 2 ? 4 : 2 }));
-export const VAULT: Pos = { x: 3, y: 3 };
+/** The 8 cells around the shrine where the treasure can be buried (Lantern.treasureSpot). */
+export const SPOTS: Pos[] = [2, 3, 4, 2, 4, 2, 3, 4].map((x, i) => ({ x, y: [2, 2, 2, 3, 3, 4, 4, 4][i] }));
+/** The old shrine in the middle of the forest. */
+export const SHRINE: Pos = { x: 3, y: 3 };
+export const TURN_SECONDS = 90;
 
 export const CREWS = [
-  { name: "Red Fox", color: "#ff4d5e", soft: "#ffe3e6", home: "Market hideout" },
-  { name: "Blue Jay", color: "#2f6bff", soft: "#e1e9ff", home: "Uptown hideout" },
+  { name: "Red Fox", color: "#ff4d5e", soft: "#ffe3e6", home: "Hollow camp" },
+  { name: "Blue Jay", color: "#2f6bff", soft: "#e1e9ff", home: "Pinewood camp" },
 ] as const;
 
 export const DISTRICTS = [
-  { name: "Docks", color: "#14a3b8" },
-  { name: "Uptown", color: "#7a5cfa" },
-  { name: "Market", color: "#f0a202" },
-  { name: "Old Town", color: "#e2583e" },
+  { name: "Lakeside", color: "#14a3b8" },
+  { name: "Pinewood", color: "#2e9e5b" },
+  { name: "Mossy Hollow", color: "#c48a1a" },
+  { name: "Ridge", color: "#b0563a" },
 ];
 
 export const key = (p: Pos) => `${p.x},${p.y}`;
@@ -56,7 +59,7 @@ export const isBuilding = (p: Pos) => p.x % 2 === 1 && p.y % 2 === 1;
 export const isStreet = (p: Pos) => inBounds(p) && !isBuilding(p);
 export const dist = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 export const districtOf = (p: Pos) => (p.x >> 2) | ((p.y >> 2) << 1);
-export const chestAt = (p: Pos) => CHESTS.findIndex((c) => same(c, p));
+export const isSpot = (p: Pos) => SPOTS.some((c) => same(c, p));
 export const cellName = (p: Pos) => `${"ABCDEFG"[p.x]}${p.y + 1}`;
 
 let _streets: Pos[] | null = null;
@@ -75,13 +78,39 @@ export function reachable(from: Pos, speed: number): Pos[] {
 
 // ------------------------------------------------------------------ deduction
 
+/** What a crew knows about one possible treasure spot (indexed like SPOTS). */
+export type SpotState = "possible" | "ruled" | "dug" | "found";
+
+/**
+ * Map markers for the 8 spots from a crew's own reports: still possible, ruled out by a distance
+ * reading, dug and found empty, or where you dug up the treasure. With `treasure` (the replay), shows
+ * the real spot.
+ */
+export function spotStates(reports: { pos: Pos; near: number; chest: number }[], treasure?: Pos | null): SpotState[] {
+  if (treasure) return SPOTS.map((p) => (same(p, treasure) ? "found" : "ruled"));
+  const dug = reports.filter((r) => r.chest === 1).map((r) => r.pos);
+  const found = reports.find((r) => r.chest === 2)?.pos;
+  const left = possibleSpots(reports, dug);
+  return SPOTS.map((p) =>
+    found ? (same(p, found) ? "found" : dug.some((d) => same(d, p)) ? "dug" : "ruled") : dug.some((d) => same(d, p)) ? "dug" : left.some((l) => same(l, p)) ? "possible" : "ruled",
+  );
+}
+
+/**
+ * Treasure finder: the spots still possible given every distance reading a crew has had
+ * (each report says how far you stand from the buried treasure), minus holes already dug empty.
+ */
+export function possibleSpots(readings: { pos: Pos; near: number }[], dugEmpty: Pos[] = []): Pos[] {
+  return SPOTS.filter((s) => readings.every((r) => dist(r.pos, s) === r.near) && !dugEmpty.some((d) => same(d, s)));
+}
+
 /** What a crew learned at the end of one round, from its own report plus the public outcome. */
 export type RoundIntel = {
   round: number;
   myPos: Pos; // where I ended the round
   seen: Pos | null; // rival's exact cell, if within SIGHT
   scan: number | null; // rival's district from my scan (null if I did not scan)
-  beacon: number | null; // public beacon: 0..3 district of the carrier, 4 = in the vault, null = none
+  beacon: number | null; // public beacon: 0..3 district of the carrier, 4 = still buried, null = none
   rivalCarrying: boolean | null; // true only if I saw them carrying
   iCarried: boolean; // I held the treasure at the end of the round (then the beacon points at me)
   sentHome?: boolean; // the rival lost a tackle to me while not carrying
@@ -152,5 +181,5 @@ export function parseGame(id: bigint, v: any): GameState {
   };
 }
 
-/** Beacon value from the contract (1..4 district + 1, 5 vault) to a map district (0..3, 4 = vault). */
+/** Beacon value from the contract (1..4 district + 1, 5 still buried) to a map district (0..3, 4 = buried). */
 export const beaconDistrict = (b: number) => (b >= 1 && b <= 5 ? b - 1 : null);
