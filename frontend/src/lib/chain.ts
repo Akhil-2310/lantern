@@ -1,4 +1,4 @@
-import { BrowserProvider, Contract, Interface, type Eip1193Provider, type JsonRpcSigner } from "ethers";
+import { BrowserProvider, Contract, Interface, JsonRpcProvider, type Eip1193Provider, type JsonRpcSigner } from "ethers";
 import deployment from "../contracts/deployment.json";
 
 export const SEPOLIA_CHAIN_ID = 11155111n;
@@ -123,8 +123,23 @@ export function errorText(e: unknown): string {
  * Simulate a transaction before asking the wallet to sign it, so a revert shows its real reason
  * instead of the wallet's generic "execution reverted".
  */
+const publicRpc = new JsonRpcProvider(
+  import.meta.env.VITE_SEPOLIA_RPC || "https://ethereum-sepolia-rpc.publicnode.com",
+  11155111,
+  { staticNetwork: true },
+);
+
 export async function send(c: Contract, method: string, ...args: unknown[]) {
-  await c.getFunction(method).staticCall(...args);
-  const tx = await c.getFunction(method)(...args);
+  // Simulate on a public RPC: wallet RPCs often strip revert data ("missing revert data").
+  const from = await (c.runner as JsonRpcSigner).getAddress();
+  const sim = new Contract(await c.getAddress(), c.interface, publicRpc);
+  await sim.getFunction(method).staticCall(...args, { from });
+  // A seal (or timeout claim) that resolves the round runs the whole round in FHE (~12M gas).
+  // Whether yours resolves depends on whether the rival's seal lands first, which can change
+  // between the wallet's gas estimate and inclusion, so always leave room for the heavy path.
+  const overrides = RESOLVING.has(method) ? { gasLimit: 15_000_000n } : {};
+  const tx = await c.getFunction(method)(...args, overrides);
   return tx.wait();
 }
+
+const RESOLVING = new Set(["sealOrders", "claimTimeout"]);

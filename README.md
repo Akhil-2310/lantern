@@ -87,7 +87,12 @@ Deploy your own copy:
 npx hardhat vars set PRIVATE_KEY
 npm run deploy:sepolia           # deploys and writes addresses into the frontend
 npx hardhat run --network sepolia scripts/play-sepolia.ts   # plays a full game onchain
+GAME=<id> npx hardhat run --network sepolia scripts/bot-sepolia.ts   # a Blue Jay bot to play against
 ```
+
+A full onchain round takes about 25–30 seconds on Sepolia (encrypt, seal, resolve, public decrypt,
+private report). A seal that resolves the round uses about 12M gas, so the app always sends seals
+with a 15M gas limit; keep about 0.05 Sepolia ETH in the wallet.
 
 ## Tests
 

@@ -24,6 +24,8 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
   const [revealed, setRevealed] = useState<Revealed[]>([]);
   const [pending, setPending] = useState<{ round: number; status: number; beacon: number; clear: string; proof: string } | null>(null);
   const [report, setReport] = useState<Report | null>(null);
+  // The round this report describes, read at the same block as the report handles (-1: mid-round).
+  const [reportOf, setReportOf] = useState(-1);
   const [handles, setHandles] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [busyDetail, setBusyDetail] = useState<string | undefined>();
@@ -54,35 +56,58 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
   }, [refresh]);
 
   // Public outcome of the last resolved round: anyone can decrypt it, with a KMS proof.
+  const pendingInFlight = useRef(0);
   useEffect(() => {
-    if (!game || !fhe || !game.revealPending || pending?.round === game.round) return;
-    let stop = false;
+    if (!game || !fhe || !game.revealPending || pending?.round === game.round || pendingInFlight.current === game.round) return;
+    const round = game.round;
+    pendingInFlight.current = round;
     (async () => {
       const h: string[] = await readLantern.getPendingHandles(gameId);
       const r = await withRetry(() => publicDecrypt(fhe, [...h]));
-      if (stop) return;
-      setPending({ round: game.round, status: Number(r.values[h[0]]), beacon: Number(r.values[h[1]]), clear: r.cleartexts, proof: r.proof });
-    })().catch(() => {});
-    return () => {
-      stop = true;
-    };
+      setPending({ round, status: Number(r.values[h[0]]), beacon: Number(r.values[h[1]]), clear: r.cleartexts, proof: r.proof });
+    })()
+      .catch(() => {})
+      .finally(() => {
+        if (pendingInFlight.current === round) pendingInFlight.current = 0;
+      });
   }, [game, fhe, gameId, pending?.round]);
 
   // My private report: decrypt whenever its handles change.
+  // A decrypt takes longer than one poll, so it must not be cancelled when the game state refreshes:
+  // track the key in flight instead, and only drop results when the game or wallet changes.
   const handleKey = useRef("");
+  const inFlight = useRef("");
+  const epoch = useRef(0);
+  useEffect(() => {
+    epoch.current++;
+    handleKey.current = "";
+    inFlight.current = "";
+  }, [gameId, wallet, me]);
   useEffect(() => {
     if (!game || !fhe || !wallet || me === null || game.phase < Phase.Playing) return;
-    let stop = false;
+    const myEpoch = epoch.current;
+    const stale = () => epoch.current !== myEpoch;
     (async () => {
-      const h: string[] = [...(await readLantern.getReportHandles(gameId, me))];
-      const k = h.join();
-      if (k === handleKey.current || h[0] === ZERO_HANDLE) return;
+      // Read the handles and the game at one block, so we know which round the report describes
+      // (public RPCs are load-balanced and two plain reads can hit different blocks).
+      const block = await readLantern.runner!.provider!.getBlockNumber();
+      const [hRaw, gRaw] = await Promise.all([
+        readLantern.getReportHandles(gameId, me, { blockTag: block }),
+        readLantern.getGame(gameId, { blockTag: block }),
+      ]);
+      const h: string[] = [...hRaw];
+      const snap = parseGame(gameId, gRaw);
+      const of = snap.sealed[me] && !snap.revealPending ? -1 : snap.revealPending || snap.phase === Phase.Finished ? snap.round : snap.round - 1;
+      const k = `${h.join()}@${of}`;
+      if (k === handleKey.current || k === inFlight.current || h[0] === ZERO_HANDLE) return;
+      inFlight.current = k;
       setHandles(h);
       const r = await withRetry(() =>
         userDecrypt(fhe, wallet.signer, h.map((handle) => ({ handle, contract: LANTERN_ADDRESS })), [LANTERN_ADDRESS, TOKEN_ADDRESS]),
       );
-      if (stop) return;
+      if (stale()) return;
       handleKey.current = k;
+      if (inFlight.current === k) inFlight.current = "";
       const n = (i: number) => Number(r[h[i]] ?? 0);
       const b = (i: number) => r[h[i]] === true || r[h[i]] === 1n;
       const rep: Report = {
@@ -98,10 +123,11 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
         decoys: n(11),
       };
       setReport(rep);
-    })().catch((e) => !stop && setError(errorText(e)));
-    return () => {
-      stop = true;
-    };
+      setReportOf(of);
+    })().catch((e) => {
+      inFlight.current = "";
+      if (!stale()) setError(errorText(e));
+    });
   }, [game, fhe, wallet, me, gameId]);
 
   // ---------------------------------------------------------------- round history (this browser)
@@ -115,7 +141,7 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
   // When a fresh report arrives for a newly resolved round (and I have not sealed the next one yet),
   // file it in memory and play its story on the map.
   useEffect(() => {
-    if (!game || !wallet || me === null || !report || resolvedRound < 1) return;
+    if (!game || !wallet || me === null || !report || resolvedRound < 1 || reportOf !== resolvedRound) return;
     if (game.sealed[me] && !game.revealPending) return; // mid-round: my move is applied, the round is not
     const mem = loadMemory(gameId, wallet.address);
     if (mem.reports[resolvedRound]) return;
@@ -134,7 +160,7 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
     });
     setFeed((f) => [...f, ...items]);
     setMemVersion((v) => v + 1);
-  }, [game, wallet, me, report, resolvedRound, gameId, pending, beaconOf]);
+  }, [game, wallet, me, report, reportOf, resolvedRound, gameId, pending, beaconOf]);
 
   const memory = useMemo(() => (wallet ? loadMemory(gameId, wallet.address) : { reports: {}, actions: {} }), [gameId, wallet, memVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -210,11 +236,10 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
       saveMemory(gameId, wallet.address, mem);
       setBusy("Confirm in your wallet");
       const args = [gameId, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, rev.clear, rev.proof];
-      await wallet.lantern.sealOrders.staticCall(...args);
-      const tx = await wallet.lantern.sealOrders(...args);
+      const sealing = send(wallet.lantern, "sealOrders", ...args);
       setBusy("Sealing your orders onchain");
       setBusyDetail("The coprocessor applies your encrypted move. Nobody can see where you went.");
-      await tx.wait();
+      await sealing;
     });
 
   const publish = () =>
@@ -237,8 +262,13 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
       const r = await readLantern.getReplayHandles(gameId);
       const all: string[] = [...new Set<string>([...r.x0, ...r.y0, ...r.x1, ...r.y1, ...r.rolls0, ...r.rolls1, ...r.holders, r.realChest])];
       setBusyDetail("Public decryption of every hidden value, with Zama KMS signatures.");
-      const dec = await withRetry(() => publicDecrypt(fhe!, all));
-      const n = (h: string) => Number(dec.values[h] ?? 0);
+      // The relayer handles small batches far faster than one big request, and each batch comes
+      // with its own KMS proof, which the contract verifies separately.
+      const chunks: string[][] = [];
+      for (let i = 0; i < all.length; i += 10) chunks.push(all.slice(i, i + 10));
+      const parts = await Promise.all(chunks.map((c) => withRetry(() => publicDecrypt(fhe!, c))));
+      const values: Record<string, unknown> = Object.assign({}, ...parts.map((p) => p.values));
+      const n = (h: string) => Number(values[h] ?? 0);
       const trail = (xs: string[], ys: string[]) => xs.map((x, i) => ({ x: n(x), y: n(ys[i]) }));
       const rp: Replay = {
         trails: [trail(r.x0, r.y0), trail(r.x1, r.y1)],
@@ -248,8 +278,8 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
         verified: null,
       };
       setReplay(rp);
-      const ok: boolean = await readLantern.verifyReplay(all, dec.cleartexts, dec.proof);
-      setReplay({ ...rp, verified: ok });
+      const oks: boolean[] = await Promise.all(parts.map((p, i) => readLantern.verifyReplay(chunks[i], p.cleartexts, p.proof)));
+      setReplay({ ...rp, verified: oks.every(Boolean) });
     });
 
   // ---------------------------------------------------------------- view model
@@ -264,7 +294,8 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
   const gameOverPending = !!pending && game.revealPending && pending.status !== 0;
 
   let stage: Stage;
-  if (game.phase === Phase.Finished) {
+  if (busy) stage = { kind: "busy", label: `${busy}…`, detail: busyDetail };
+  else if (game.phase === Phase.Finished) {
     const won = game.winner.toLowerCase() === wallet?.address.toLowerCase();
     const reasons: Record<number, string> = {
       [EndReason.Extracted]: `${game.winner === game.crews[0] ? CREWS[0].name : CREWS[1].name} brought the treasure home and took the pot.`,
@@ -272,14 +303,17 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
       [EndReason.Forfeit]: "A crew missed two deadlines and forfeited.",
       [EndReason.Cancelled]: "This game was cancelled before anyone joined.",
     };
-    stage = { kind: "over", result: game.endReason === EndReason.Draw ? "draw" : won ? "win" : "loss", reason: reasons[game.endReason] ?? "" };
-  } else if (busy) stage = { kind: "busy", label: `${busy}…`, detail: busyDetail };
-  else if (me === null) stage = { kind: "spectate", label: game.phase === Phase.Open ? "Waiting for a second crew" : "Spectating: positions are encrypted" };
+    stage =
+      me === null
+        ? { kind: "spectate", label: `Game over. ${reasons[game.endReason] ?? ""}` }
+        : { kind: "over", result: game.endReason === EndReason.Draw ? "draw" : won ? "win" : "loss", reason: reasons[game.endReason] ?? "" };
+  } else if (me === null) stage = { kind: "spectate", label: game.phase === Phase.Open ? "Waiting for a second crew" : "Spectating: positions are encrypted" };
   else if (game.phase === Phase.Open) stage = { kind: "waiting", label: "Waiting for an opponent to join…", detail: "Share this page's link. The game starts the moment they join." };
   else if (gameOverPending) stage = { kind: "waiting", label: "The game is decided!", detail: "Publish the result to settle the pot." };
   else if (game.revealPending && !pending) stage = { kind: "busy", label: "Decrypting the round's public outcome…" };
   else if (game.sealed[me] && !game.revealPending) stage = { kind: "waiting", label: `Waiting for ${CREWS[rival].name} to seal…`, detail: "The round resolves the moment both crews have sealed." };
-  else if (!report) stage = { kind: "busy", label: "Decrypting your private report…", detail: "Sign once to let your browser read your own encrypted state." };
+  else if (!report || (resolvedRound >= 1 && !memory.reports[resolvedRound]))
+    stage = { kind: "busy", label: "Decrypting your private report…", detail: "Sign once to let your browser read your own encrypted state." };
   else stage = { kind: "plan" };
 
   const myReportRound = resolvedRound >= 1 && memory.reports[resolvedRound] ? resolvedRound : 0;
@@ -350,8 +384,8 @@ export function GameScreen({ gameId, wallet, fhe, onBack }: Props) {
           </button>
         )}
         {game.phase === Phase.Finished && game.endReason !== EndReason.Cancelled && !replay && (
-          <button className="btn small primary" disabled={!!busy || !fhe} onClick={liftFog}>
-            🎞 Lift the fog
+          <button className="btn small primary" disabled={!!busy || !fhe} onClick={liftFog} title={fhe ? "" : "Loading Zama's SDK…"}>
+            🎞 {fhe ? "Lift the fog" : "Loading Zama SDK…"}
           </button>
         )}
       </div>

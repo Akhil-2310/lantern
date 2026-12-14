@@ -83,7 +83,7 @@ async function main() {
   const w1 = ethers.Wallet.createRandom().connect(ethers.provider);
   require("fs").writeFileSync(process.env.KEY_OUT ?? "/dev/null", w1.privateKey); // to recover leftover test ETH
   log("crew 0:", p0.address, " crew 1 (throwaway):", w1.address);
-  await (await p0.sendTransaction({ to: w1.address, value: ethers.parseEther("0.000003"), gasLimit: 300_000, ...FEES })).wait();
+  await (await p0.sendTransaction({ to: w1.address, value: ethers.parseEther(process.env.FUND ?? "0.002"), gasLimit: 300_000, ...FEES })).wait();
   const signers: [Signer, Signer] = [p0, w1];
 
   const expiry = Math.floor(Date.now() / 1000) + 30 * 24 * 3600;
@@ -173,10 +173,15 @@ async function main() {
 
   const r = await game.getReplayHandles(id);
   const all = [...new Set<string>([...r.x0, ...r.y0, ...r.x1, ...r.y1, ...r.rolls0, ...r.rolls1, ...r.holders, r.realChest])];
-  const dec = await retry(() => fhevm.publicDecrypt(all), "replay decrypt");
-  const trail = r.x0.map((h: string, i: number) => `(${dec.clearValues[h]},${dec.clearValues[r.y0[i]]})`).join(" ");
-  log(`replay: crew 0 trail ${trail}; real chest = ${dec.clearValues[r.realChest]}`);
-  log(`replay verified onchain: ${await game.verifyReplay(all, dec.abiEncodedClearValues, dec.decryptionProof)}`);
+  // Decrypt in batches of 10: the relayer is much faster with small requests; each batch has its own proof.
+  const chunks: string[][] = [];
+  for (let i = 0; i < all.length; i += 10) chunks.push(all.slice(i, i + 10));
+  const parts = await Promise.all(chunks.map((c) => retry(() => fhevm.publicDecrypt(c), "replay decrypt")));
+  const values: Record<string, unknown> = Object.assign({}, ...parts.map((p) => p.clearValues));
+  const trail = r.x0.map((h: string, i: number) => `(${values[h]},${values[r.y0[i]]})`).join(" ");
+  log(`replay: crew 0 trail ${trail}; real chest = ${values[r.realChest]}`);
+  const oks = await Promise.all(parts.map((p, i) => game.verifyReplay(chunks[i], p.abiEncodedClearValues, p.decryptionProof)));
+  log(`replay verified onchain: ${oks.every(Boolean)}`);
 }
 
 main().catch((e) => {
