@@ -64,6 +64,8 @@ export type View3D = {
   beacon?: number | null; // district of the last beacon, 4 = vault
   dusk?: number; // 0 day .. 1 night
   trails?: { crew: Crew; path: Pos[] }[];
+  /** Push the rendered city right by this fraction of the width (room for an overlay on the left). */
+  shiftX?: number;
 };
 
 // ------------------------------------------------------------------ palette & small helpers
@@ -197,7 +199,14 @@ type Character = {
   dur: number;
   pos: Pos | null;
   wander?: number;
+  /** Spawn animation progress, 0..1 (1 = done). */
+  spawnT: number;
+  landed: boolean;
+  beam: THREE.Mesh;
+  wave: THREE.Mesh;
 };
+
+const SPAWN_DUR = 1.9;
 
 function makeCharacter(crew: Crew, label: string): Character {
   const color = new THREE.Color(CREWS[crew].color);
@@ -267,7 +276,24 @@ function makeCharacter(crew: Crew, label: string): Character {
   tag.position.y = 7.2;
   root.add(tag);
 
-  return { root, body, legs, arms, bag, ring, tag, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 1, dur: 1, pos: null };
+  // Spawn effects: a light beam from the sky and a shockwave ring on landing.
+  const beam = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.5, 2.4, 70, 24, 1, true),
+    new THREE.MeshBasicMaterial({ color: color.clone().lerp(new THREE.Color(0xffffff), 0.35), transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }),
+  );
+  beam.position.y = 35;
+  beam.visible = false;
+  root.add(beam);
+  const wave = new THREE.Mesh(
+    new THREE.RingGeometry(0.8, 1.4, 48),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false }),
+  );
+  wave.rotation.x = -Math.PI / 2;
+  wave.position.y = 0.12;
+  wave.visible = false;
+  root.add(wave);
+
+  return { root, body, legs, arms, bag, ring, tag, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 1, dur: 1, pos: null, spawnT: 1, landed: true, beam, wave };
 }
 
 // ------------------------------------------------------------------ particles
@@ -326,6 +352,7 @@ export class City3D {
   private districtFlash: THREE.Mesh;
   private flashT = 0;
   private shake = 0;
+  private camTween: { fromPos: THREE.Vector3; fromTarget: THREE.Vector3; toPos: THREE.Vector3; toTarget: THREE.Vector3; t: number; dur: number } | null = null;
   private trailGroup = new THREE.Group();
   private attractNext = 0;
 
@@ -1011,12 +1038,33 @@ export class City3D {
     const prev = this.view;
     this.view = v;
     this.duskTarget = v.dusk ?? 0;
+    if ((v.shiftX ?? 0) !== (prev.shiftX ?? 0)) this.resize();
 
     // Camera side: your hideout toward you.
     if (v.me !== prev.me && v.me !== undefined) {
       const sx = v.me === 0 ? -1 : 1;
-      this.controls.target.set(sx * 3, 0, -sx * 3);
-      this.camera.position.set(sx * 58, 104, -sx * 98);
+      const endTarget = new THREE.Vector3(sx * 3, 0, -sx * 3);
+      const endPos = new THREE.Vector3(sx * 58, 104, -sx * 98);
+      const mine = v.units.find((u) => u.crew === v.me);
+      if (v.mode === "game" && mine) {
+        // Swoop: start close behind your crew as it drops in, then pull back to the whole city.
+        const at = cellCenter(mine.pos);
+        // Stand on the city side of your hideout, looking back at it, so the garage doesn't block the view.
+        const inward = new THREE.Vector3(-at.x, 0, -at.z).normalize();
+        this.camTween = {
+          fromPos: at.clone().add(inward.multiplyScalar(17)).add(new THREE.Vector3(0, 10, 0)),
+          fromTarget: at.clone().setY(3),
+          toPos: endPos,
+          toTarget: endTarget,
+          t: -0.9,
+          dur: 2.6,
+        };
+        this.camera.position.copy(this.camTween.fromPos);
+        this.controls.target.copy(this.camTween.fromTarget);
+      } else {
+        this.controls.target.copy(endTarget);
+        this.camera.position.copy(endPos);
+      }
     }
     this.controls.autoRotate = v.mode === "attract";
     this.controls.autoRotateSpeed = 0.35;
@@ -1030,12 +1078,15 @@ export class City3D {
         continue;
       }
       c.bag.visible = !!u.carrying;
-      if (!c.root.visible || !c.pos) {
+      const appearing = !c.root.visible || !c.pos;
+      const teleport = !appearing && !!c.pos && Math.max(Math.abs(c.pos.x - u.pos.x), Math.abs(c.pos.y - u.pos.y)) > 2;
+      if (appearing || teleport) {
         c.root.visible = true;
         c.root.position.copy(cellCenter(u.pos));
         c.from.copy(c.root.position);
         c.to.copy(c.root.position);
         c.t = 1;
+        if (v.mode === "game") this.spawn(c);
       } else if (!same(c.pos, u.pos)) {
         this.walk(c, u.pos);
       }
@@ -1082,8 +1133,21 @@ export class City3D {
     c.root.remove(c.tag);
     c.tag = textSprite(label, { color: "#fff", bg: CREWS[crew].color, size: 44, border: "#1c1d26" });
     c.tag.userData.label = label;
+    c.tag.userData.base = c.tag.scale.clone();
     c.tag.position.y = 7.2;
+    if (c.spawnT < 1) c.tag.scale.multiplyScalar(0.001);
     c.root.add(c.tag);
+  }
+
+  /** Drop a character in from the sky inside a light beam. */
+  private spawn(c: Character) {
+    c.spawnT = 0;
+    c.landed = false;
+    c.beam.visible = true;
+    c.wave.visible = true;
+    c.body.position.y = 18;
+    if (!c.tag.userData.base) c.tag.userData.base = c.tag.scale.clone();
+    c.tag.scale.copy(c.tag.userData.base as THREE.Vector3).multiplyScalar(0.001);
   }
 
   private walk(c: Character, to: Pos) {
@@ -1272,13 +1336,16 @@ export class City3D {
     this.camera.aspect = wd / ht;
     // Keep the whole city in frame on narrow screens.
     this.camera.fov = wd / ht < 1 ? 46 : 34;
+    const shift = wd > 1100 ? (this.view.shiftX ?? 0) : 0;
+    if (shift) this.camera.setViewOffset(wd, ht, -wd * shift, 0, wd, ht);
+    else this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
   }
 
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
     if (document.hidden) return;
-    const dt = Math.min(0.05, this.clock.getDelta());
+    const dt = Math.min(0.12, this.clock.getDelta());
     const t = this.clock.elapsedTime;
     this.tick(dt, t);
     this.controls.update();
@@ -1309,9 +1376,69 @@ export class City3D {
     for (const m of this.windowMats) m.emissiveIntensity = lampOn * 1.4;
     this.bloom.strength = 0.3 + lampOn * 0.5;
 
+    // Camera swoop into a new game.
+    if (this.camTween) {
+      const k = this.camTween;
+      k.t += dt;
+      const u = THREE.MathUtils.clamp(k.t / k.dur, 0, 1);
+      const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+      this.camera.position.lerpVectors(k.fromPos, k.toPos, e);
+      this.controls.target.lerpVectors(k.fromTarget, k.toTarget, e);
+      this.camera.lookAt(this.controls.target);
+      this.controls.enabled = false;
+      if (u >= 1) {
+        this.camTween = null;
+        this.controls.enabled = true;
+      }
+    }
+
+    // Characters spawning: beam, drop, squash, shockwave.
+    for (const c of this.chars) {
+      if (c.spawnT >= 1 || !c.root.visible) continue;
+      c.spawnT = Math.min(1, c.spawnT + dt / SPAWN_DUR);
+      const p = c.spawnT;
+      const beamMat = c.beam.material as THREE.MeshBasicMaterial;
+      beamMat.opacity = p < 0.25 ? (p / 0.25) * 0.55 : p < 0.7 ? 0.55 : Math.max(0, 0.55 * (1 - (p - 0.7) / 0.3));
+      c.beam.scale.set(1 + Math.sin(t * 30) * 0.04, 1, 1 + Math.sin(t * 30) * 0.04);
+      const fall = THREE.MathUtils.clamp((p - 0.22) / 0.4, 0, 1);
+      if (p < 0.62) {
+        c.body.position.y = 18 * (1 - fall * fall);
+        c.body.scale.set(2.2 * 0.85, 2.2 * 1.25, 2.2 * 0.85);
+        c.body.rotation.y += dt * 9 * (1 - fall);
+      } else {
+        if (!c.landed) {
+          c.landed = true;
+          const at = c.root.position.clone().setY(0.6);
+          const col = new THREE.Color(CREWS[this.chars.indexOf(c) as Crew].color).getHex();
+          this.burst(at, 70, [col, 0xffffff, 0xffe08a], 9, -10, 1.1);
+          this.burst(at, 30, [0xd9d4c7, 0xb7b2a6], 5, -5, 0.9);
+          this.shake = Math.max(this.shake, 0.25);
+        }
+        const q = (p - 0.62) / 0.38;
+        // Squash on impact, then an elastic settle.
+        const squash = Math.exp(-6 * q) * Math.cos(q * 14);
+        c.body.position.y = Math.max(0, Math.sin(q * Math.PI * 2) * 0.6 * (1 - q));
+        c.body.scale.set(2.2 * (1 + squash * 0.25), 2.2 * (1 - squash * 0.3), 2.2 * (1 + squash * 0.25));
+        const w = c.wave.material as THREE.MeshBasicMaterial;
+        c.wave.scale.setScalar(1 + q * 7);
+        w.opacity = 0.9 * (1 - q);
+        const tagS = THREE.MathUtils.clamp(q * 2.2, 0.001, 1);
+        const base = c.tag.userData.base as THREE.Vector3 | undefined;
+        if (base) c.tag.scale.copy(base).multiplyScalar(tagS < 1 ? tagS * (1.15 - 0.15 * tagS) : 1);
+      }
+      if (c.spawnT >= 1) {
+        c.beam.visible = false;
+        c.wave.visible = false;
+        c.body.scale.setScalar(2.2);
+        c.body.position.y = 0;
+        const base = c.tag.userData.base as THREE.Vector3 | undefined;
+        if (base) c.tag.scale.copy(base);
+      }
+    }
+
     // Characters walking.
     for (const c of this.chars) {
-      if (!c.root.visible) continue;
+      if (!c.root.visible || c.spawnT < 1) continue;
       if (c.t < 1) {
         c.t = Math.min(1, c.t + dt / c.dur);
         const e = c.t < 0.5 ? 2 * c.t * c.t : 1 - Math.pow(-2 * c.t + 2, 2) / 2;

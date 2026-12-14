@@ -1,21 +1,21 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { FhevmInstance } from "@zama-fhe/relayer-sdk/web";
-import { CityMap } from "./components/CityMap";
 import { GameScreen } from "./components/GameScreen";
 import { Practice } from "./components/Practice";
+import { Landing } from "./components/Landing";
 import { HowToPlay } from "./components/HowToPlay";
 import { DEPLOYED, FAUCET_ADDRESS, LANTERN_ADDRESS, TOKEN_ADDRESS, connectWallet, errorText, publicRpc, readFaucet, readToken, send, formatUsdc, shortAddr, type Wallet } from "./lib/chain";
 import { getFhe, userDecrypt } from "./lib/fhe";
 import { CREWS, MAX_ROUNDS, Phase, STAKE, parseGame, type GameState } from "./lib/game";
 import { readLantern } from "./lib/history";
 import { withRetry } from "./lib/retry";
-import type { View3D } from "./game/City3D";
 
-type Route = bigint | "practice" | null;
+type Route = bigint | "practice" | "play" | null;
 
 function useHashRoute(): [Route, (r: Route) => void] {
   const parse = (): Route => {
     if (window.location.hash === "#/practice") return "practice";
+    if (window.location.hash === "#/play") return "play";
     const m = window.location.hash.match(/#\/game\/(\d+)/);
     return m ? BigInt(m[1]) : null;
   };
@@ -25,7 +25,7 @@ function useHashRoute(): [Route, (r: Route) => void] {
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
-  return [route, (next) => (window.location.hash = next === null ? "" : next === "practice" ? "/practice" : `/game/${next}`)];
+  return [route, (next) => (window.location.hash = next === null ? "" : typeof next === "string" ? `/${next}` : `/game/${next}`)];
 }
 
 type Account = {
@@ -43,7 +43,11 @@ export default function App() {
   const [fhe, setFhe] = useState<FhevmInstance | null>(null);
   const [route, setRoute] = useHashRoute();
   const [error, setError] = useState<string | null>(null);
-  const [showRules, setShowRules] = useState(() => !localStorage.getItem("lantern.seenRules"));
+  const [showRules, setShowRules] = useState(false);
+  // First visit to the game (not the landing page): show the rules once.
+  useEffect(() => {
+    if (route !== null && !localStorage.getItem("lantern.seenRules")) setShowRules(true);
+  }, [route]);
 
   const [balance, setBalance] = useState<bigint | null>(null);
   const [operator, setOperator] = useState<boolean | null>(null);
@@ -134,6 +138,12 @@ export default function App() {
           <button className="ghost-btn" onClick={() => setShowRules(true)}>
             How to play
           </button>
+          {route === null ? (
+            <button className="btn primary" onClick={() => setRoute("play")}>
+              ▶ Play
+            </button>
+          ) : (
+          <>
           {wallet && (
             <button className="wallet-chip" onClick={reveal} disabled={!!busy || !fhe} title="Your balance is encrypted. Click to decrypt it locally.">
               <span className="coin">$</span>
@@ -155,6 +165,8 @@ export default function App() {
               Connect wallet
             </button>
           )}
+          </>
+          )}
         </nav>
       </header>
 
@@ -164,7 +176,7 @@ export default function App() {
           {error}
         </div>
       )}
-      {wallet && eth !== null && eth < 20_000_000_000_000_000n && route !== "practice" && (
+      {wallet && eth !== null && eth < 20_000_000_000_000_000n && route !== "practice" && route !== null && (
         <div className="banner warn">
           This wallet has {(Number(eth) / 1e18).toFixed(4)} Sepolia ETH. Each move needs up to 15M gas reserved: get about 0.05 ETH from a{" "}
           <a href="https://cloud.google.com/application/web3/faucet/ethereum/sepolia" target="_blank" rel="noreferrer">
@@ -173,15 +185,17 @@ export default function App() {
           , then reload.
         </div>
       )}
-      {!DEPLOYED && route !== "practice" && (
+      {!DEPLOYED && route === "play" && (
         <div className="banner warn">Contracts aren't deployed to Sepolia yet, so onchain games are off. Practice mode works right now.</div>
       )}
 
-      <main>
-        {route === "practice" ? (
-          <Practice onExit={() => setRoute(null)} />
-        ) : route !== null ? (
-          <GameScreen gameId={route} wallet={wallet} fhe={fhe} onBack={() => setRoute(null)} />
+      <main className={route === null ? "full" : ""}>
+        {route === null ? (
+          <Landing onPlay={() => setRoute("play")} onPractice={() => setRoute("practice")} onRules={() => setShowRules(true)} />
+        ) : route === "practice" ? (
+          <Practice onExit={() => setRoute("play")} />
+        ) : route !== "play" ? (
+          <GameScreen gameId={route} wallet={wallet} fhe={fhe} onBack={() => setRoute("play")} />
         ) : (
           <Lobby
             wallet={wallet}
@@ -242,7 +256,6 @@ function Lobby({
   const [games, setGames] = useState<GameState[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [joinId, setJoinId] = useState("");
-  const attract = useMemo<View3D>(() => ({ mode: "attract", units: [] }), []);
 
   const loadGames = useCallback(async () => {
     if (!DEPLOYED) return;
@@ -298,64 +311,27 @@ function Lobby({
 
   return (
     <div className="lobby">
-      <section className="hero">
-        <div className="hero-copy">
-          <div className="kicker">An encrypted treasure hunt on Zama FHE</div>
-          <h1>
-            Find the treasure.
-            <br />
-            <span className="hl-pink">Get home unseen.</span>
-          </h1>
-          <p className="lead">
-            Two crews, <b className="t-red">Red Fox</b> and <b className="t-blue">Blue Jay</b>, sneak through a city at night. Four chests wait
-            around the Vault, but only one holds the treasure, and only the crew that opens it knows.
-          </p>
+      <section className="lobby-head">
+        <div>
+          <div className="kicker">The city · Sepolia</div>
+          <h1>Play Lantern</h1>
           <p className="lead small">
-            Every position, move, chest and dice roll is <b>encrypted onchain</b>. You see your rival only when they come close. Bluff, tackle,
-            drop decoys, and carry the loot home. This game couldn't exist on a transparent chain.
+            Get set up once, then start a game and share the link, or join someone's. Stake {STAKE} cUSDC, winner takes the pot. New here?
+            Practice against the AI first, no wallet needed.
           </p>
-          <div className="hero-cta">
-            <button className="btn primary big" onClick={onPractice}>
-              ▶ Play now vs AI
-            </button>
-            {!wallet ? (
-              <button className="btn big" onClick={onConnect}>
-                Connect wallet
-              </button>
-            ) : (
-              <a className="btn big" href="#play" onClick={(e) => (e.preventDefault(), document.getElementById("play")?.scrollIntoView({ behavior: "smooth" }))}>
-                Play onchain
-              </a>
-            )}
-            <button className="ghost-btn" onClick={onRules}>
-              How it works
-            </button>
-          </div>
-          <div className="hero-stats">
-            <div>
-              <b>7×7</b>
-              <span>city grid</span>
-            </div>
-            <div>
-              <b>{MAX_ROUNDS}</b>
-              <span>rounds to nightfall</span>
-            </div>
-            <div>
-              <b>{STAKE}</b>
-              <span>cUSDC stake</span>
-            </div>
-          </div>
         </div>
-        <div className="hero-map">
-          <CityMap view={attract} />
-          <div className="hero-badge">
-            <span className="dot" /> LIVE CITY
-          </div>
+        <div className="lobby-head-cta">
+          <button className="btn big" onClick={onPractice}>
+            🤖 Practice vs AI
+          </button>
+          <button className="ghost-btn" onClick={onRules}>
+            Rules
+          </button>
         </div>
       </section>
 
       <section className="setup" id="play">
-        <h2>Get ready in three steps</h2>
+        <h3>Get ready in three steps</h3>
         <div className="steps">
           <Step n={1} done={!!wallet} title="Connect your wallet" text="MetaMask or any EVM wallet, on Sepolia.">
             {!wallet && (
@@ -457,17 +433,6 @@ function Lobby({
         </div>
       </section>
 
-      <section className="secrets">
-        <h2>What stays encrypted, and why it matters</h2>
-        <div className="tiles">
-          <Tile icon="📍" title="Both positions" text="Encrypted every round. If they were public, you'd just walk to your rival and tackle them, and fog of war would be fake." />
-          <Tile icon="📦" title="The real chest" text="Picked by onchain randomness. Nobody can read it, and opening a chest only tells you. Empty-handed bluffs are real." />
-          <Tile icon="🔒" title="Sealed orders" text="Move and action are encrypted in your browser. Moving second gives no advantage: nobody can see what was played." />
-          <Tile icon="🎲" title="Tackle dice" text="Rolled with FHE randomness inside the contract. Only the two crews see the result, and the replay proves every roll." />
-          <Tile icon="🎭" title="Decoys & scans" text="A decoy fakes your district on scans and the beacon. Both read exactly like the truth, so the bluff only works with FHE." />
-          <Tile icon="🧾" title="Stakes" text="Paid in Zama's confidential cUSDC (ERC-7984). Balances and pot amounts stay hidden." />
-        </div>
-      </section>
     </div>
   );
 }
@@ -522,12 +487,3 @@ function GameRow({ g, me, onOpen }: { g: GameState; me?: string; onOpen: (id: bi
   );
 }
 
-function Tile({ icon, title, text }: { icon: string; title: string; text: string }) {
-  return (
-    <div className="tile">
-      <div className="tile-icon">{icon}</div>
-      <b>{title}</b>
-      <p>{text}</p>
-    </div>
-  );
-}

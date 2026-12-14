@@ -76,6 +76,13 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
   const [hover, setHover] = useState<Pos | null>(null);
   const [trust, setTrust] = useState(true);
   const [showFog, setShowFog] = useState(true);
+  // Crew intro card while your character drops into the city at the start of a game.
+  const [intro, setIntro] = useState(() => m.round <= 1 && !m.report && !m.replay && m.stage.kind !== "spectate" && m.stage.kind !== "over");
+  useEffect(() => {
+    if (!intro) return;
+    const t = setTimeout(() => setIntro(false), 4200);
+    return () => clearTimeout(t);
+  }, [intro]);
   const [dice, setDice] = useState<{ mine: number; theirs: number; text: string; tone: string } | null>(null);
   const [step, setStep] = useState(0);
   const [chain, setChain] = useState(false);
@@ -219,6 +226,18 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
           </div>
         )}
         {dice && <DiceOverlay {...dice} me={m.me} />}
+        {intro && (
+          <div className={`spawn-card crew-${m.me}`} onClick={() => setIntro(false)}>
+            <div className="spawn-avatar">{m.me === 0 ? "🦊" : "🐦"}</div>
+            <div>
+              <small>You are</small>
+              <b style={{ color: CREWS[m.me].color }}>{CREWS[m.me].name}</b>
+              <span>
+                Dropped at the {m.me === 0 ? "Market" : "Uptown"} hideout. Find the real chest around the Vault and bring it home, unseen.
+              </span>
+            </div>
+          </div>
+        )}
         {m.stage.kind === "over" && !m.replay && <EndStamp result={m.stage.result} reason={m.stage.reason} />}
         {banner}
       </div>
