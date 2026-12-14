@@ -1,0 +1,185 @@
+/**
+ * End-to-end check on Sepolia: plays one full Lantern game against the deployed contracts.
+ *
+ *   npx hardhat run --network sepolia scripts/play-sepolia.ts
+ *
+ * Crew 0 is the deployer (PRIVATE_KEY). Crew 1 is a fresh throwaway wallet funded with a little
+ * Sepolia ETH by the deployer. Both claim cUSDC from the faucet, approve the game, and stake.
+ * Crew 0 opens chests until it finds the treasure (read from its private, user-decrypted report)
+ * and carries it home; crew 1 holds at its hideout. Every round's outcome goes through public
+ * decryption with KMS proofs, and the finished game's replay is verified onchain.
+ */
+import { FhevmType } from "@fhevm/hardhat-plugin";
+import { deployments, ethers, fhevm } from "hardhat";
+import type { Signer } from "ethers";
+
+const CUSDC = "0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639";
+// Sepolia's base fee is ~0.001 gwei; cap fees so a nearly empty test wallet can still send.
+const FEES = { maxFeePerGas: 20_000_000n, maxPriorityFeePerGas: 1_000_000n };
+type Pos = { x: number; y: number };
+const HOME: [Pos, Pos] = [
+  { x: 0, y: 6 },
+  { x: 6, y: 0 },
+];
+const CHESTS: Pos[] = [0, 1, 2, 3].map((i) => ({ x: i & 1 ? 4 : 2, y: i & 2 ? 4 : 2 }));
+const isStreet = (p: Pos) => p.x >= 0 && p.y >= 0 && p.x < 7 && p.y < 7 && !(p.x % 2 === 1 && p.y % 2 === 1);
+
+function stepToward(from: Pos, to: Pos, speed: number): Pos {
+  const d = new Map<string, number>([[`${to.x},${to.y}`, 0]]);
+  const q = [to];
+  while (q.length) {
+    const c = q.shift()!;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++) {
+        const n = { x: c.x + dx, y: c.y + dy };
+        if (!isStreet(n) || d.has(`${n.x},${n.y}`)) continue;
+        d.set(`${n.x},${n.y}`, d.get(`${c.x},${c.y}`)! + 1);
+        q.push(n);
+      }
+  }
+  let best = from;
+  for (let x = from.x - speed; x <= from.x + speed; x++)
+    for (let y = from.y - speed; y <= from.y + speed; y++) {
+      const n = { x, y };
+      if (isStreet(n) && d.get(`${x},${y}`)! < d.get(`${best.x},${best.y}`)!) best = n;
+    }
+  return best;
+}
+
+const t0 = Date.now();
+const log = (...a: unknown[]) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0).padStart(4)}s]`, ...a);
+
+async function retry<T>(fn: () => Promise<T>, label: string, tries = 8): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= tries) throw e;
+      log(`  ${label} not ready (${(e as Error).message.slice(0, 80)}), retry ${i}`);
+      await new Promise((r) => setTimeout(r, 5000 * i));
+    }
+  }
+}
+
+/** Public RPCs are load-balanced and can serve a block behind: wait until a read catches up. */
+async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, label: string): Promise<T> {
+  for (let i = 0; i < 30; i++) {
+    const v = await read();
+    if (ok(v)) return v;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+async function main() {
+  await fhevm.initializeCLIApi();
+  const [p0] = await ethers.getSigners();
+  const addr = (await deployments.get("Lantern")).address;
+  const faucetAddr = (await deployments.get("LanternFaucet")).address;
+  const game = await ethers.getContractAt("Lantern", addr);
+  const faucet = await ethers.getContractAt("LanternFaucet", faucetAddr);
+  const token = await ethers.getContractAt("MockConfidentialUSDC", CUSDC);
+
+  const w1 = ethers.Wallet.createRandom().connect(ethers.provider);
+  require("fs").writeFileSync(process.env.KEY_OUT ?? "/dev/null", w1.privateKey); // to recover leftover test ETH
+  log("crew 0:", p0.address, " crew 1 (throwaway):", w1.address);
+  await (await p0.sendTransaction({ to: w1.address, value: ethers.parseEther("0.000003"), gasLimit: 300_000, ...FEES })).wait();
+  const signers: [Signer, Signer] = [p0, w1];
+
+  const expiry = Math.floor(Date.now() / 1000) + 30 * 24 * 3600;
+  for (const [i, s] of signers.entries()) {
+    const a = await s.getAddress();
+    if (Number(await faucet.nextClaimAt(a)) <= Math.floor(Date.now() / 1000)) {
+      await (await faucet.connect(s).claim(FEES)).wait();
+      log(`crew ${i} claimed cUSDC from the faucet`);
+    } else log(`crew ${i} faucet on cooldown (already has cUSDC)`);
+    if (!(await token.isOperator(a, addr))) await (await token.connect(s).setOperator(addr, expiry, FEES)).wait();
+  }
+
+  // Tidy up open games this wallet left behind in earlier runs (refunds the stake).
+  for (let i = 1n; i <= (await game.gameCount()); i++) {
+    const g = await game.getGame(i);
+    if (Number(g.phase) === 1 && g.crew0.toLowerCase() === p0.address.toLowerCase()) {
+      await (await game.connect(p0).cancelGame(i, FEES)).wait();
+      log(`cancelled leftover open game #${i}`);
+    }
+  }
+  const created = await (await game.connect(p0).createGame(FEES)).wait();
+  const ev = created!.logs.map((l) => game.interface.parseLog(l)).find((e) => e?.name === "GameCreated");
+  const id: bigint = ev!.args.gameId;
+  log(`created game #${id}`);
+  await (await game.connect(w1).joinGame(id, FEES)).wait();
+  await until(() => game.getGame(id), (v) => Number(v.phase) === 2, "game to start");
+  log(`crew 1 joined: stakes in, real chest rolled onchain`);
+
+  async function pending() {
+    const g = await game.getGame(id);
+    if (!g.revealPending) return { clear: "0x", proof: "0x", status: 0, beacon: 0 };
+    const h = [...(await game.getPendingHandles(id))];
+    const r = await retry(() => fhevm.publicDecrypt(h), "public decrypt");
+    return { clear: r.abiEncodedClearValues, proof: r.decryptionProof, status: Number(r.clearValues[h[0]]), beacon: Number(r.clearValues[h[1]]) };
+  }
+
+  async function report(crew: number) {
+    const h = await game.getReportHandles(id, crew);
+    const s = signers[crew] as never;
+    const x = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[0], addr, s), "user decrypt"));
+    const y = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[1], addr, s), "user decrypt"));
+    const carrying = await retry(() => fhevm.userDecryptEbool(h[2], addr, s), "user decrypt");
+    const chest = Number(await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, h[7], addr, s), "user decrypt"));
+    return { pos: { x, y }, carrying, chest };
+  }
+
+  async function seal(crew: number, to: Pos, action = 0) {
+    const s = signers[crew];
+    const rev = await pending();
+    const enc = await retry(
+      async () => fhevm.createEncryptedInput(addr, await s.getAddress()).add8(to.x).add8(to.y).add8(action).encrypt(),
+      "encrypt",
+    );
+    const tx = await game.connect(s).sealOrders(id, enc.handles[0], enc.handles[1], enc.handles[2], enc.inputProof, rev.clear, rev.proof, { gasLimit: 15_000_000, ...FEES });
+    const rc = await tx.wait();
+    return { rev, gas: rc!.gasUsed };
+  }
+
+  let me = HOME[0];
+  let carrying = false;
+  const toOpen = [...CHESTS];
+  for (let round = 1; round <= 10; round++) {
+    const goal = carrying ? HOME[0] : toOpen[0];
+    const to = stepToward(me, goal, carrying ? 1 : 2);
+    const a = await seal(0, to);
+    if (a.rev.status) break;
+    await until(() => game.getGame(id), (v) => v.sealed0 && !v.revealPending, "crew 0 seal");
+    const b = await seal(1, HOME[1]);
+    log(`round ${round}: crew 0 -> (${to.x},${to.y}); seal gas ${a.gas} / resolving seal gas ${b.gas}`);
+    const g = await until(() => game.getGame(id), (v) => v.revealPending && Number(v.round) === round, "round to resolve");
+    const out = await pending();
+    log(`  public outcome: status=${out.status} beacon=${out.beacon} (revealPending=${g.revealPending})`);
+    const r = await report(0);
+    log(`  crew 0 private report: at (${r.pos.x},${r.pos.y}) carrying=${r.carrying} chest=${r.chest}`);
+    me = r.pos;
+    if (r.chest) toOpen.splice(toOpen.findIndex((c) => c.x === me.x && c.y === me.y), 1);
+    carrying = r.carrying;
+    if (out.status) {
+      await (await game.connect(p0).revealRound(id, out.clear, out.proof, FEES)).wait();
+      log(`  published the final outcome`);
+      break;
+    }
+  }
+
+  const g = await until(() => game.getGame(id), (v) => Number(v.phase) === 3, "game to finish").catch(() => game.getGame(id));
+  log(`game over: phase=${g.phase} endReason=${g.endReason} winner=${g.winner}`);
+
+  const r = await game.getReplayHandles(id);
+  const all = [...new Set<string>([...r.x0, ...r.y0, ...r.x1, ...r.y1, ...r.rolls0, ...r.rolls1, ...r.holders, r.realChest])];
+  const dec = await retry(() => fhevm.publicDecrypt(all), "replay decrypt");
+  const trail = r.x0.map((h: string, i: number) => `(${dec.clearValues[h]},${dec.clearValues[r.y0[i]]})`).join(" ");
+  log(`replay: crew 0 trail ${trail}; real chest = ${dec.clearValues[r.realChest]}`);
+  log(`replay verified onchain: ${await game.verifyReplay(all, dec.abiEncodedClearValues, dec.decryptionProof)}`);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

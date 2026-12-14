@@ -1,15 +1,17 @@
 // Thin wrapper around Zama's relayer SDK: encryption of player inputs, private (user) decryption of
 // the player's own state, and public decryption (with KMS proof) of values the rules make public.
 import { createInstance, initSDK, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
-import type { Eip1193Provider, JsonRpcSigner } from "ethers";
+import type { JsonRpcSigner } from "ethers";
 
+const RPC = import.meta.env.VITE_SEPOLIA_RPC || "https://ethereum-sepolia-rpc.publicnode.com";
 let instancePromise: Promise<FhevmInstance> | null = null;
 
-export function getFhe(provider: Eip1193Provider): Promise<FhevmInstance> {
+/** Zama SDK instance. It needs no wallet, so the app starts it on page load (WASM + network keys). */
+export function getFhe(): Promise<FhevmInstance> {
   if (!instancePromise) {
     instancePromise = (async () => {
       await initSDK();
-      return createInstance({ ...SepoliaConfig, network: provider });
+      return createInstance({ ...SepoliaConfig, network: RPC });
     })();
     instancePromise.catch(() => (instancePromise = null));
   }

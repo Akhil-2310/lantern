@@ -135,7 +135,8 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
         dusk: Math.min(1, step / MAX_ROUNDS),
       };
     }
-    const units: View3D["units"] = [{ crew: m.me, pos: m.myPos, carrying: m.carrying, label: "YOU" }];
+    const spectating = m.stage.kind === "spectate";
+    const units: View3D["units"] = spectating ? [] : [{ crew: m.me, pos: m.myPos, carrying: m.carrying, label: "YOU" }];
     if (seenNow) units.push({ crew: rival, pos: seenNow, carrying: m.report?.seeCarrying, label: m.rivalName.toUpperCase() });
     return {
       mode: "game",
@@ -143,7 +144,7 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
       units,
       plan: planning ? target : null,
       targets,
-      possible: showFog && !seenNow && m.stage.kind !== "over" ? possible : undefined,
+      possible: showFog && !seenNow && !spectating && m.stage.kind !== "over" ? possible : undefined,
       lastSeen: !seenNow && lastSeen?.seen ? lastSeen.seen : null,
       chests: m.chests,
       beacon: m.beacon?.district ?? null,
@@ -159,9 +160,13 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
       <div className="stage">
         <CityMap ref={fx} view={view} onCell={(p) => setTarget(same(p, target) ? null : p)} onHover={setHover} />
         <div className="hud top">
-          <div className={`chip crew-${m.me}`}>
-            <i style={{ background: CREWS[m.me].color }} /> You are {CREWS[m.me].name}
-          </div>
+          {m.stage.kind === "spectate" ? (
+            <div className="chip">👁 Spectating</div>
+          ) : (
+            <div className={`chip crew-${m.me}`}>
+              <i style={{ background: CREWS[m.me].color }} /> You are {CREWS[m.me].name}
+            </div>
+          )}
           {m.replay ? (
             <div className="chip">🎞 Replay · round {step}</div>
           ) : (
@@ -170,7 +175,7 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
                 <span key={i} className={i + 1 < m.round ? "done" : i + 1 === m.round ? "now" : ""} />
               ))}
               <b>
-                Round {Math.min(m.round, MAX_ROUNDS)}/{MAX_ROUNDS}
+                Round {Math.max(1, Math.min(m.round, MAX_ROUNDS))}/{MAX_ROUNDS}
               </b>
             </div>
           )}

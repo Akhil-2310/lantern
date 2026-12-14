@@ -1,7 +1,7 @@
 {
-  "deployBlock": 0,
+  "deployBlock": 12335846,
   "lantern": {
-    "address": "",
+    "address": "0x9273fb1635BA7DD000D1A58Eb55Cfa92906de5b0",
     "abi": [
       {
         "inputs": [
@@ -985,7 +985,7 @@
     ]
   },
   "faucet": {
-    "address": "",
+    "address": "0x72366B5A30Ef2053C03892f396942Ea7610EbB27",
     "abi": [
       {
         "inputs": [

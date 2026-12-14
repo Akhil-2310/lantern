@@ -55,10 +55,15 @@ export default function App() {
     try {
       const w = await connectWallet();
       setWallet(w);
-      setFhe(await getFhe(w.eip1193));
+      setFhe(await getFhe());
     } catch (e) {
       setError(errorText(e));
     }
+  }, []);
+
+  // Warm up the Zama SDK in the background so the first move doesn't wait for it.
+  useEffect(() => {
+    if (DEPLOYED) getFhe().catch(() => {});
   }, []);
 
   useEffect(() => {
