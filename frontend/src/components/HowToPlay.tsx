@@ -1,40 +1,40 @@
-import { FLARE_COST, MAX_ROUNDS, SCAN_COST, STAKE } from "../lib/game";
+import { DECOYS, MAX_ROUNDS, STAKE } from "../lib/game";
 
 const RULES: { icon: string; title: string; text: string }[] = [
   {
-    icon: "🎭",
-    title: "Two roles",
-    text: `The Runner hides in an 8×8 city. The Hunter commands two police units that start at HQ in the middle. Each player stakes ${STAKE} cUSDC, and the winner takes the pot.`,
+    icon: "🦊",
+    title: "Two crews, one treasure",
+    text: `Red Fox starts at the Market hideout (bottom left), Blue Jay at the Uptown hideout (top right). Four chests sit around the Vault in the middle. Only one holds the treasure. Each crew stakes ${STAKE} cUSDC and the winner takes the pot.`,
   },
   {
     icon: "🔒",
-    title: "The Runner is invisible",
-    text: "Their position is encrypted with FHE. The contract computes with it, but nobody can read it: not the Hunter, not validators, not us.",
-  },
-  {
-    icon: "💰",
-    title: "Loot, then escape",
-    text: `Three caches and an exit are hidden by onchain randomness. The Runner sees the exit and a private hint (the distance to the nearest cache). Loot 2 caches, then reach the exit within ${MAX_ROUNDS} rounds.`,
+    title: "You are invisible",
+    text: "Your position is encrypted with Zama FHE. The contract computes with it, but nobody can read it: not your rival, not validators, not us. You only see your rival if they come within 2 blocks.",
   },
   {
     icon: "⚡",
-    title: "Everyone moves at once",
-    text: "Each round the Hunter seals encrypted orders for both units, then the Runner moves without seeing them. The contract moves everyone at the same time. Ending on the Runner's cell, or swapping cells with them, is a capture.",
+    title: "Both crews move at once",
+    text: "Each round, pick a cell up to 2 blocks away and one action, then seal your orders. They're encrypted in your browser. When both crews have sealed, the round resolves. Nobody can react to the other's move.",
   },
   {
-    icon: "✦",
-    title: "Flares and alarms",
-    text: `Looting is noisy: an alarm may report the Runner's real district. A flare (${FLARE_COST} cUSDC) fakes a sighting anywhere, and onchain a flare looks exactly like an alarm.`,
+    icon: "📦",
+    title: "Open the chests",
+    text: "Step on a chest to open it. Only you learn whether it held the treasure, so walking away from an empty chest is a perfect bluff. The real chest is chosen by onchain randomness.",
   },
   {
-    icon: "📡",
-    title: "Scans",
-    text: `For ${SCAN_COST} cUSDC the Hunter can scan around one unit: "is the Runner within 2 blocks?" Only the Hunter can decrypt the answer. The map shades every cell the Runner could still be on.`,
+    icon: "💰",
+    title: "Bring it home",
+    text: `Carrying the treasure slows you to 1 block per round. Reach your own hideout with it to win. Every second round a beacon reveals which district the treasure is in. After ${MAX_ROUNDS} rounds without an extraction it's a draw and stakes are refunded.`,
+  },
+  {
+    icon: "💥",
+    title: "Tackle, scan, decoy",
+    text: `Tackle: if your rival ends within 1 block, both roll a d6 onchain. Win and you steal the treasure, or send them back to their hideout. Scan: privately learn your rival's district. Decoy (${DECOYS} per game): fake your district on scans and the beacon for 3 rounds.`,
   },
   {
     icon: "🌫",
     title: "The fog lifts at the end",
-    text: "Every hidden value is decrypted with signatures from Zama's key management service, and the contract checks them. Anyone can replay the Runner's real route and verify it.",
+    text: "Every hidden value (both routes, the real chest, every dice roll) is decrypted with signatures from Zama's key management service, and the contract checks them. Anyone can replay the game and verify it was fair.",
   },
 ];
 

@@ -16,12 +16,22 @@
       },
       {
         "inputs": [],
+        "name": "AlreadySealed",
+        "type": "error"
+      },
+      {
+        "inputs": [],
         "name": "CannotJoinOwnGame",
         "type": "error"
       },
       {
         "inputs": [],
         "name": "DeadlineNotReached",
+        "type": "error"
+      },
+      {
+        "inputs": [],
+        "name": "DeadlinePassed",
         "type": "error"
       },
       {
@@ -100,17 +110,7 @@
       },
       {
         "inputs": [],
-        "name": "NotYourTurn",
-        "type": "error"
-      },
-      {
-        "inputs": [],
         "name": "NothingToReveal",
-        "type": "error"
-      },
-      {
-        "inputs": [],
-        "name": "RevealFirst",
         "type": "error"
       },
       {
@@ -153,12 +153,6 @@
             "internalType": "address",
             "name": "creator",
             "type": "address"
-          },
-          {
-            "indexed": false,
-            "internalType": "bool",
-            "name": "creatorIsRunner",
-            "type": "bool"
           }
         ],
         "name": "GameCreated",
@@ -201,13 +195,13 @@
           {
             "indexed": true,
             "internalType": "address",
-            "name": "runner",
+            "name": "crew0",
             "type": "address"
           },
           {
             "indexed": true,
             "internalType": "address",
-            "name": "hunter",
+            "name": "crew1",
             "type": "address"
           }
         ],
@@ -228,9 +222,15 @@
             "internalType": "uint8",
             "name": "round",
             "type": "uint8"
+          },
+          {
+            "indexed": false,
+            "internalType": "uint8",
+            "name": "crew",
+            "type": "uint8"
           }
         ],
-        "name": "OrdersCommitted",
+        "name": "OrdersSealed",
         "type": "event"
       },
       {
@@ -270,19 +270,13 @@
           {
             "indexed": false,
             "internalType": "bytes32",
-            "name": "sighted",
-            "type": "bytes32"
-          },
-          {
-            "indexed": false,
-            "internalType": "bytes32",
-            "name": "district",
-            "type": "bytes32"
-          },
-          {
-            "indexed": false,
-            "internalType": "bytes32",
             "name": "status",
+            "type": "bytes32"
+          },
+          {
+            "indexed": false,
+            "internalType": "bytes32",
+            "name": "beacon",
             "type": "bytes32"
           }
         ],
@@ -306,43 +300,18 @@
           },
           {
             "indexed": false,
-            "internalType": "bool",
-            "name": "sighted",
-            "type": "bool"
-          },
-          {
-            "indexed": false,
             "internalType": "uint8",
-            "name": "district",
+            "name": "status",
             "type": "uint8"
           },
           {
             "indexed": false,
-            "internalType": "uint8[2]",
-            "name": "ax",
-            "type": "uint8[2]"
-          },
-          {
-            "indexed": false,
-            "internalType": "uint8[2]",
-            "name": "ay",
-            "type": "uint8[2]"
+            "internalType": "uint8",
+            "name": "beacon",
+            "type": "uint8"
           }
         ],
         "name": "RoundRevealed",
-        "type": "event"
-      },
-      {
-        "anonymous": false,
-        "inputs": [
-          {
-            "indexed": true,
-            "internalType": "uint256",
-            "name": "gameId",
-            "type": "uint256"
-          }
-        ],
-        "name": "RunnerPlaced",
         "type": "event"
       },
       {
@@ -362,17 +331,23 @@
           },
           {
             "indexed": false,
-            "internalType": "bytes32",
-            "name": "inRange",
-            "type": "bytes32"
+            "internalType": "uint8",
+            "name": "crew",
+            "type": "uint8"
+          },
+          {
+            "indexed": false,
+            "internalType": "uint8",
+            "name": "strikes",
+            "type": "uint8"
           }
         ],
-        "name": "ScanResult",
+        "name": "Strike",
         "type": "event"
       },
       {
         "inputs": [],
-        "name": "ALARM_LOOT",
+        "name": "ACT_DECOY",
         "outputs": [
           {
             "internalType": "uint8",
@@ -385,7 +360,7 @@
       },
       {
         "inputs": [],
-        "name": "ALARM_QUIET",
+        "name": "ACT_NONE",
         "outputs": [
           {
             "internalType": "uint8",
@@ -398,7 +373,7 @@
       },
       {
         "inputs": [],
-        "name": "CACHES",
+        "name": "ACT_SCAN",
         "outputs": [
           {
             "internalType": "uint8",
@@ -411,7 +386,7 @@
       },
       {
         "inputs": [],
-        "name": "CACHES_TO_ESCAPE",
+        "name": "ACT_TACKLE",
         "outputs": [
           {
             "internalType": "uint8",
@@ -424,12 +399,51 @@
       },
       {
         "inputs": [],
-        "name": "FLARE_COST",
+        "name": "CARRY_SPEED",
         "outputs": [
           {
-            "internalType": "uint64",
+            "internalType": "uint8",
             "name": "",
-            "type": "uint64"
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "CHESTS",
+        "outputs": [
+          {
+            "internalType": "uint8",
+            "name": "",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "DECOYS",
+        "outputs": [
+          {
+            "internalType": "uint8",
+            "name": "",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "DECOY_ROUNDS",
+        "outputs": [
+          {
+            "internalType": "uint8",
+            "name": "",
+            "type": "uint8"
           }
         ],
         "stateMutability": "view",
@@ -450,7 +464,7 @@
       },
       {
         "inputs": [],
-        "name": "MIN_START_DISTANCE",
+        "name": "MAX_STRIKES",
         "outputs": [
           {
             "internalType": "uint8",
@@ -463,33 +477,7 @@
       },
       {
         "inputs": [],
-        "name": "RUNNER_SPEED",
-        "outputs": [
-          {
-            "internalType": "uint8",
-            "name": "",
-            "type": "uint8"
-          }
-        ],
-        "stateMutability": "view",
-        "type": "function"
-      },
-      {
-        "inputs": [],
-        "name": "SCAN_COST",
-        "outputs": [
-          {
-            "internalType": "uint64",
-            "name": "",
-            "type": "uint64"
-          }
-        ],
-        "stateMutability": "view",
-        "type": "function"
-      },
-      {
-        "inputs": [],
-        "name": "SCAN_RANGE",
+        "name": "SIGHT",
         "outputs": [
           {
             "internalType": "uint8",
@@ -503,6 +491,19 @@
       {
         "inputs": [],
         "name": "SIZE",
+        "outputs": [
+          {
+            "internalType": "uint8",
+            "name": "",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "SPEED",
         "outputs": [
           {
             "internalType": "uint8",
@@ -540,19 +541,6 @@
         "type": "function"
       },
       {
-        "inputs": [],
-        "name": "UNIT_SPEED",
-        "outputs": [
-          {
-            "internalType": "uint8",
-            "name": "",
-            "type": "uint8"
-          }
-        ],
-        "stateMutability": "view",
-        "type": "function"
-      },
-      {
         "inputs": [
           {
             "internalType": "uint256",
@@ -568,9 +556,43 @@
       {
         "inputs": [
           {
+            "internalType": "uint8",
+            "name": "i",
+            "type": "uint8"
+          }
+        ],
+        "name": "chest",
+        "outputs": [
+          {
+            "internalType": "uint8",
+            "name": "x",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint8",
+            "name": "y",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "pure",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
             "internalType": "uint256",
             "name": "gameId",
             "type": "uint256"
+          },
+          {
+            "internalType": "bytes",
+            "name": "revealCleartexts",
+            "type": "bytes"
+          },
+          {
+            "internalType": "bytes",
+            "name": "revealProof",
+            "type": "bytes"
           }
         ],
         "name": "claimTimeout",
@@ -592,13 +614,7 @@
         "type": "function"
       },
       {
-        "inputs": [
-          {
-            "internalType": "bool",
-            "name": "asRunner",
-            "type": "bool"
-          }
-        ],
+        "inputs": [],
         "name": "createGame",
         "outputs": [
           {
@@ -637,17 +653,12 @@
             "components": [
               {
                 "internalType": "address",
-                "name": "runner",
+                "name": "crew0",
                 "type": "address"
               },
               {
                 "internalType": "address",
-                "name": "hunter",
-                "type": "address"
-              },
-              {
-                "internalType": "address",
-                "name": "creator",
+                "name": "crew1",
                 "type": "address"
               },
               {
@@ -666,14 +677,24 @@
                 "type": "uint64"
               },
               {
-                "internalType": "uint8[2]",
-                "name": "ax",
-                "type": "uint8[2]"
+                "internalType": "bool",
+                "name": "sealed0",
+                "type": "bool"
               },
               {
-                "internalType": "uint8[2]",
-                "name": "ay",
-                "type": "uint8[2]"
+                "internalType": "bool",
+                "name": "sealed1",
+                "type": "bool"
+              },
+              {
+                "internalType": "uint8",
+                "name": "strikes0",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint8",
+                "name": "strikes1",
+                "type": "uint8"
               },
               {
                 "internalType": "bool",
@@ -681,18 +702,13 @@
                 "type": "bool"
               },
               {
-                "internalType": "bool",
-                "name": "lastSighted",
-                "type": "bool"
-              },
-              {
                 "internalType": "uint8",
-                "name": "lastDistrict",
+                "name": "lastBeacon",
                 "type": "uint8"
               },
               {
                 "internalType": "uint8",
-                "name": "lastSightingRound",
+                "name": "lastBeaconRound",
                 "type": "uint8"
               },
               {
@@ -709,25 +725,6 @@
             "internalType": "struct Lantern.GameView",
             "name": "v",
             "type": "tuple"
-          }
-        ],
-        "stateMutability": "view",
-        "type": "function"
-      },
-      {
-        "inputs": [
-          {
-            "internalType": "uint256",
-            "name": "gameId",
-            "type": "uint256"
-          }
-        ],
-        "name": "getOrderHandles",
-        "outputs": [
-          {
-            "internalType": "bytes32[4]",
-            "name": "handles",
-            "type": "bytes32[4]"
           }
         ],
         "stateMutability": "view",
@@ -764,42 +761,52 @@
         "outputs": [
           {
             "internalType": "bytes32[]",
-            "name": "trailX",
+            "name": "x0",
             "type": "bytes32[]"
           },
           {
             "internalType": "bytes32[]",
-            "name": "trailY",
+            "name": "y0",
             "type": "bytes32[]"
           },
           {
             "internalType": "bytes32[]",
-            "name": "flares",
+            "name": "a0",
             "type": "bytes32[]"
           },
           {
             "internalType": "bytes32[]",
-            "name": "alarms",
+            "name": "x1",
             "type": "bytes32[]"
           },
           {
-            "internalType": "bytes32[3]",
-            "name": "cacheX",
-            "type": "bytes32[3]"
+            "internalType": "bytes32[]",
+            "name": "y1",
+            "type": "bytes32[]"
           },
           {
-            "internalType": "bytes32[3]",
-            "name": "cacheY",
-            "type": "bytes32[3]"
+            "internalType": "bytes32[]",
+            "name": "a1",
+            "type": "bytes32[]"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "rolls0",
+            "type": "bytes32[]"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "rolls1",
+            "type": "bytes32[]"
+          },
+          {
+            "internalType": "bytes32[]",
+            "name": "holders",
+            "type": "bytes32[]"
           },
           {
             "internalType": "bytes32",
-            "name": "exitX",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "exitY",
+            "name": "realChest",
             "type": "bytes32"
           }
         ],
@@ -812,39 +819,19 @@
             "internalType": "uint256",
             "name": "gameId",
             "type": "uint256"
+          },
+          {
+            "internalType": "uint8",
+            "name": "crew",
+            "type": "uint8"
           }
         ],
-        "name": "getRunnerHandles",
+        "name": "getReportHandles",
         "outputs": [
           {
-            "internalType": "bytes32",
-            "name": "x",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "y",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "found",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "hint",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "exitX",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "exitY",
-            "type": "bytes32"
+            "internalType": "bytes32[12]",
+            "name": "h",
+            "type": "bytes32[12]"
           }
         ],
         "stateMutability": "view",
@@ -853,44 +840,25 @@
       {
         "inputs": [
           {
-            "internalType": "uint256",
-            "name": "gameId",
-            "type": "uint256"
-          },
-          {
-            "internalType": "externalEuint8[2]",
-            "name": "encX",
-            "type": "bytes32[2]"
-          },
-          {
-            "internalType": "externalEuint8[2]",
-            "name": "encY",
-            "type": "bytes32[2]"
-          },
-          {
-            "internalType": "externalEuint8",
-            "name": "encScan",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes",
-            "name": "proof",
-            "type": "bytes"
-          },
-          {
-            "internalType": "bytes",
-            "name": "revealCleartexts",
-            "type": "bytes"
-          },
-          {
-            "internalType": "bytes",
-            "name": "revealProof",
-            "type": "bytes"
+            "internalType": "uint8",
+            "name": "crew",
+            "type": "uint8"
           }
         ],
-        "name": "hunterMove",
-        "outputs": [],
-        "stateMutability": "nonpayable",
+        "name": "home",
+        "outputs": [
+          {
+            "internalType": "uint8",
+            "name": "x",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint8",
+            "name": "y",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "pure",
         "type": "function"
       },
       {
@@ -904,53 +872,6 @@
         "name": "joinGame",
         "outputs": [],
         "stateMutability": "nonpayable",
-        "type": "function"
-      },
-      {
-        "inputs": [
-          {
-            "internalType": "uint256",
-            "name": "gameId",
-            "type": "uint256"
-          },
-          {
-            "internalType": "externalEuint8",
-            "name": "encX",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "externalEuint8",
-            "name": "encY",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "bytes",
-            "name": "proof",
-            "type": "bytes"
-          }
-        ],
-        "name": "placeRunner",
-        "outputs": [],
-        "stateMutability": "nonpayable",
-        "type": "function"
-      },
-      {
-        "inputs": [
-          {
-            "internalType": "uint256",
-            "name": "gameId",
-            "type": "uint256"
-          }
-        ],
-        "name": "potHandle",
-        "outputs": [
-          {
-            "internalType": "bytes32",
-            "name": "",
-            "type": "bytes32"
-          }
-        ],
-        "stateMutability": "view",
         "type": "function"
       },
       {
@@ -994,22 +915,27 @@
             "type": "bytes32"
           },
           {
-            "internalType": "externalEbool",
-            "name": "encFlare",
-            "type": "bytes32"
-          },
-          {
             "internalType": "externalEuint8",
-            "name": "encFlareDistrict",
+            "name": "encAction",
             "type": "bytes32"
           },
           {
             "internalType": "bytes",
             "name": "proof",
             "type": "bytes"
+          },
+          {
+            "internalType": "bytes",
+            "name": "revealCleartexts",
+            "type": "bytes"
+          },
+          {
+            "internalType": "bytes",
+            "name": "revealProof",
+            "type": "bytes"
           }
         ],
-        "name": "runnerMove",
+        "name": "sealOrders",
         "outputs": [],
         "stateMutability": "nonpayable",
         "type": "function"

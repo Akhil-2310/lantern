@@ -2,28 +2,30 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import type { FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import { CityMap } from "./components/CityMap";
 import { GameScreen } from "./components/GameScreen";
+import { Practice } from "./components/Practice";
 import { HowToPlay } from "./components/HowToPlay";
 import { DEPLOYED, FAUCET_ADDRESS, LANTERN_ADDRESS, TOKEN_ADDRESS, connectWallet, errorText, formatUsdc, shortAddr, type Wallet } from "./lib/chain";
 import { getFhe, userDecrypt } from "./lib/fhe";
-import { FLARE_COST, Phase, SCAN_COST, STAKE, parseGame, type GameState } from "./lib/game";
+import { CREWS, MAX_ROUNDS, Phase, STAKE, parseGame, type GameState } from "./lib/game";
 import { readLantern } from "./lib/history";
 import { withRetry } from "./lib/retry";
-import type { CityView } from "./game/CityScene";
+import type { View3D } from "./game/City3D";
 
-const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+type Route = bigint | "practice" | null;
 
-function useHashRoute(): [bigint | null, (id: bigint | null) => void] {
-  const parse = () => {
+function useHashRoute(): [Route, (r: Route) => void] {
+  const parse = (): Route => {
+    if (window.location.hash === "#/practice") return "practice";
     const m = window.location.hash.match(/#\/game\/(\d+)/);
     return m ? BigInt(m[1]) : null;
   };
-  const [id, setId] = useState<bigint | null>(parse);
+  const [route, setRoute] = useState<Route>(parse);
   useEffect(() => {
-    const on = () => setId(parse());
+    const on = () => setRoute(parse());
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
-  return [id, (next) => (window.location.hash = next === null ? "" : `/game/${next}`)];
+  return [route, (next) => (window.location.hash = next === null ? "" : next === "practice" ? "/practice" : `/game/${next}`)];
 }
 
 type Account = {
@@ -39,7 +41,7 @@ type Account = {
 export default function App() {
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [fhe, setFhe] = useState<FhevmInstance | null>(null);
-  const [gameId, setGameId] = useHashRoute();
+  const [route, setRoute] = useHashRoute();
   const [error, setError] = useState<string | null>(null);
   const [showRules, setShowRules] = useState(() => !localStorage.getItem("lantern.seenRules"));
 
@@ -115,7 +117,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <a className="brand" href="#" onClick={() => setGameId(null)}>
+        <a className="brand" href="#" onClick={() => setRoute(null)}>
           <span className="logo">
             <span className="flame" />
           </span>
@@ -155,13 +157,25 @@ export default function App() {
           {error}
         </div>
       )}
-      {!DEPLOYED && <div className="banner warn">Contracts aren't deployed to Sepolia yet. Run `npm run deploy:sepolia` in the project root.</div>}
+      {!DEPLOYED && route !== "practice" && (
+        <div className="banner warn">Contracts aren't deployed to Sepolia yet, so onchain games are off. Practice mode works right now.</div>
+      )}
 
       <main>
-        {gameId !== null ? (
-          <GameScreen gameId={gameId} wallet={wallet} fhe={fhe} onBack={() => setGameId(null)} />
+        {route === "practice" ? (
+          <Practice onExit={() => setRoute(null)} />
+        ) : route !== null ? (
+          <GameScreen gameId={route} wallet={wallet} fhe={fhe} onBack={() => setRoute(null)} />
         ) : (
-          <Lobby wallet={wallet} account={account} onConnect={connect} onOpen={setGameId} onRules={() => setShowRules(true)} setError={setError} />
+          <Lobby
+            wallet={wallet}
+            account={account}
+            onConnect={connect}
+            onOpen={setRoute}
+            onPractice={() => setRoute("practice")}
+            onRules={() => setShowRules(true)}
+            setError={setError}
+          />
         )}
       </main>
 
@@ -197,6 +211,7 @@ function Lobby({
   account,
   onConnect,
   onOpen,
+  onPractice,
   onRules,
   setError,
 }: {
@@ -204,13 +219,14 @@ function Lobby({
   account: Account;
   onConnect: () => void;
   onOpen: (id: bigint) => void;
+  onPractice: () => void;
   onRules: () => void;
   setError: (e: string | null) => void;
 }) {
   const [games, setGames] = useState<GameState[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [joinId, setJoinId] = useState("");
-  const attract = useMemo<CityView>(() => ({ mode: "attract" }), []);
+  const attract = useMemo<View3D>(() => ({ mode: "attract", units: [] }), []);
 
   const loadGames = useCallback(async () => {
     if (!DEPLOYED) return;
@@ -237,9 +253,9 @@ function Lobby({
     }
   }
 
-  const create = (asRunner: boolean) =>
-    run(asRunner ? "runner" : "hunter", async () => {
-      const tx = await wallet!.lantern.createGame(asRunner);
+  const create = () =>
+    run("create", async () => {
+      const tx = await wallet!.lantern.createGame();
       const rc = await tx.wait();
       for (const l of rc.logs) {
         try {
@@ -258,9 +274,9 @@ function Lobby({
     });
 
   const me = wallet?.address.toLowerCase();
-  const open = games.filter((g) => g.phase === Phase.Open && g.creator.toLowerCase() !== me);
-  const mine = games.filter((g) => me && (g.runner.toLowerCase() === me || g.hunter.toLowerCase() === me));
-  const live = games.filter((g) => g.phase >= Phase.RunnerPlace && g.phase < Phase.Finished && !mine.includes(g));
+  const open = games.filter((g) => g.phase === Phase.Open && g.crews[0].toLowerCase() !== me);
+  const mine = games.filter((g) => me && (g.crews[0].toLowerCase() === me || g.crews[1].toLowerCase() === me));
+  const live = games.filter((g) => g.phase === Phase.Playing && !mine.includes(g));
   const ready = !!wallet && account.operator === true;
   const funded = account.balance === null ? null : account.balance >= BigInt(STAKE) * 1_000_000n;
   const cooling = account.nextClaim * 1000 > Date.now();
@@ -269,43 +285,45 @@ function Lobby({
     <div className="lobby">
       <section className="hero">
         <div className="hero-copy">
-          <div className="kicker">A confidential city chase on Zama FHE</div>
+          <div className="kicker">An encrypted treasure hunt on Zama FHE</div>
           <h1>
-            Run the city.
+            Find the treasure.
             <br />
-            <span className="hl-pink">Stay invisible.</span>
+            <span className="hl-pink">Get home unseen.</span>
           </h1>
           <p className="lead">
-            The <b className="t-runner">Runner</b> hides in the city with an <b>encrypted</b> position, raiding caches on the way to a secret
-            exit. The <b className="t-hunter">Hunter</b> sends two police units after them, working only from alarms, scans and sightings that
-            might be flares.
+            Two crews, <b className="t-red">Red Fox</b> and <b className="t-blue">Blue Jay</b>, sneak through a city at night. Four chests wait
+            around the Vault, but only one holds the treasure, and only the crew that opens it knows.
           </p>
           <p className="lead small">
-            Both players move at once with sealed orders. Nobody can read the Runner's position: not the Hunter, not the validators, not us.
-            This game couldn't exist on a transparent chain.
+            Every position, move, chest and dice roll is <b>encrypted onchain</b>. You see your rival only when they come close. Bluff, tackle,
+            drop decoys, and carry the loot home. This game couldn't exist on a transparent chain.
           </p>
           <div className="hero-cta">
+            <button className="btn primary big" onClick={onPractice}>
+              ▶ Play now vs AI
+            </button>
             {!wallet ? (
-              <button className="btn primary big" onClick={onConnect}>
-                Connect wallet to play
+              <button className="btn big" onClick={onConnect}>
+                Connect wallet
               </button>
             ) : (
-              <a className="btn primary big" href="#play" onClick={(e) => (e.preventDefault(), document.getElementById("play")?.scrollIntoView({ behavior: "smooth" }))}>
-                Start a chase
+              <a className="btn big" href="#play" onClick={(e) => (e.preventDefault(), document.getElementById("play")?.scrollIntoView({ behavior: "smooth" }))}>
+                Play onchain
               </a>
             )}
-            <button className="btn big" onClick={onRules}>
+            <button className="ghost-btn" onClick={onRules}>
               How it works
             </button>
           </div>
           <div className="hero-stats">
             <div>
-              <b>8×8</b>
-              <span>city blocks</span>
+              <b>7×7</b>
+              <span>city grid</span>
             </div>
             <div>
-              <b>15</b>
-              <span>rounds to sundown</span>
+              <b>{MAX_ROUNDS}</b>
+              <span>rounds to nightfall</span>
             </div>
             <div>
               <b>{STAKE}</b>
@@ -366,34 +384,34 @@ function Lobby({
       <section className="play">
         <div className="choose">
           <RoleCard
-            role="runner"
-            title="Play the Runner"
-            lines={["Your position is encrypted", "Move up to 2 blocks a round", "Loot 2 caches, reach the exit", `Flares fake sightings (${FLARE_COST} cUSDC)`]}
-            cta="Create game as Runner"
+            crew={0}
+            title="Start an onchain game"
+            lines={["You play Red Fox, from the Market hideout", "Positions, moves and chests are encrypted", "Seal orders each round, both crews at once", `Stake ${STAKE} cUSDC, winner takes the pot`]}
+            cta="Create game"
             disabled={!ready || !!busy}
-            loading={busy === "runner"}
-            onClick={() => create(true)}
+            loading={busy === "create"}
+            onClick={create}
           />
           <RoleCard
-            role="hunter"
-            title="Play the Hunter"
-            lines={["Two police units, 1 block each", "Sealed, encrypted orders", `Private scans (${SCAN_COST} cUSDC)`, "Land on the Runner to win"]}
-            cta="Create game as Hunter"
-            disabled={!ready || !!busy}
-            loading={busy === "hunter"}
-            onClick={() => create(false)}
+            crew={1}
+            title="Practice vs AI"
+            lines={["Same city, same rules", "A fair AI that only knows what it sees", "No wallet, no gas, instant", "Learn the tricks before you stake"]}
+            cta="Play practice"
+            disabled={false}
+            loading={false}
+            onClick={onPractice}
           />
         </div>
 
         <div className="lists">
           <div className="card">
-            <h3>Open chases</h3>
-            {open.length === 0 && <p className="muted">No open games right now. Create one and share the link.</p>}
+            <h3>Open games</h3>
+            {open.length === 0 && <p className="muted">No open games right now. Create one and share the link, or warm up in practice.</p>}
             {open.map((g) => (
               <div key={g.id.toString()} className="game-row">
                 <span className="gid">#{g.id.toString()}</span>
-                <span className={`pill ${g.runner === ZERO_ADDR ? "runner" : "hunter"}`}>{g.runner === ZERO_ADDR ? "Runner seat open" : "Hunter seat open"}</span>
-                <span className="muted grow">by {shortAddr(g.creator)}</span>
+                <span className="pill crew-1">Blue Jay seat open</span>
+                <span className="muted grow">by {shortAddr(g.crews[0])}</span>
                 <button className="btn small primary" disabled={!ready || !!busy} onClick={() => join(g.id)}>
                   {busy === `join-${g.id}` ? "Joining…" : `Join · ${STAKE} cUSDC`}
                 </button>
@@ -427,12 +445,12 @@ function Lobby({
       <section className="secrets">
         <h2>What stays encrypted, and why it matters</h2>
         <div className="tiles">
-          <Tile icon="🏃" title="Runner's position" text="Encrypted every round. If it were public, the Hunter would simply drive to it." />
-          <Tile icon="🚓" title="Hunter's orders" text="Sealed until the round resolves, so the Runner can't dodge moves they can't see." />
-          <Tile icon="💰" title="Caches & exit" text="Placed by onchain randomness. Nobody sees the caches, and only the Runner sees the exit." />
-          <Tile icon="✦" title="Flares vs alarms" text="Both reveal a district, and nobody can tell which is which. The bluff only works because of FHE." />
-          <Tile icon="📡" title="Scan results" text="Only the Hunter can decrypt them. The Runner never learns they were detected." />
-          <Tile icon="🧾" title="Stakes & fees" text="Paid in confidential cUSDC (ERC-7984). Amounts and balances stay hidden." />
+          <Tile icon="📍" title="Both positions" text="Encrypted every round. If they were public, you'd just walk to your rival and tackle them, and fog of war would be fake." />
+          <Tile icon="📦" title="The real chest" text="Picked by onchain randomness. Nobody can read it, and opening a chest only tells you. Empty-handed bluffs are real." />
+          <Tile icon="🔒" title="Sealed orders" text="Move and action are encrypted in your browser. Moving second gives no advantage: nobody can see what was played." />
+          <Tile icon="🎲" title="Tackle dice" text="Rolled with FHE randomness inside the contract. Only the two crews see the result, and the replay proves every roll." />
+          <Tile icon="🎭" title="Decoys & scans" text="A decoy fakes your district on scans and the beacon. Both read exactly like the truth, so the bluff only works with FHE." />
+          <Tile icon="🧾" title="Stakes" text="Paid in Zama's confidential cUSDC (ERC-7984). Balances and pot amounts stay hidden." />
         </div>
       </section>
     </div>
@@ -452,20 +470,19 @@ function Step({ n, done, title, text, children }: { n: number; done: boolean; ti
   );
 }
 
-function RoleCard(p: { role: "runner" | "hunter"; title: string; lines: string[]; cta: string; disabled: boolean; loading: boolean; onClick: () => void }) {
+function RoleCard(p: { crew: 0 | 1; title: string; lines: string[]; cta: string; disabled: boolean; loading: boolean; onClick: () => void }) {
   return (
-    <div className={`role-card ${p.role}`}>
-      <div className="role-art">{p.role === "runner" ? "🏃" : "🚓"}</div>
+    <div className={`role-card crew-${p.crew}`}>
+      <div className="role-art">{p.crew === 0 ? "🦊" : "🤖"}</div>
       <h3>{p.title}</h3>
       <ul>
         {p.lines.map((l) => (
           <li key={l}>{l}</li>
         ))}
       </ul>
-      <button className={`btn big ${p.role}`} disabled={p.disabled} onClick={p.onClick}>
+      <button className={`btn big ${p.crew === 0 ? "primary" : ""}`} disabled={p.disabled} onClick={p.onClick}>
         {p.loading ? "Confirm in wallet…" : p.cta}
       </button>
-      <div className="muted small">Stake {STAKE} cUSDC · winner takes the pot</div>
     </div>
   );
 }
@@ -474,18 +491,16 @@ function GameRow({ g, me, onOpen }: { g: GameState; me?: string; onOpen: (id: bi
   const status =
     g.phase === Phase.Open
       ? "Waiting for opponent"
-      : g.phase === Phase.RunnerPlace
-        ? "Runner is hiding"
-        : g.phase === Phase.Finished
-          ? g.winner.toLowerCase() === me
-            ? "You won 🏆"
-            : "Finished"
-          : `Round ${g.round}/15`;
-  const role = g.runner.toLowerCase() === me ? "runner" : g.hunter.toLowerCase() === me ? "hunter" : null;
+      : g.phase === Phase.Finished
+        ? g.winner.toLowerCase() === me
+          ? "You won 🏆"
+          : "Finished"
+        : `Round ${g.round}/${MAX_ROUNDS}`;
+  const crew = g.crews[0].toLowerCase() === me ? 0 : g.crews[1].toLowerCase() === me ? 1 : null;
   return (
     <button className="game-row link-row" onClick={() => onOpen(g.id)}>
       <span className="gid">#{g.id.toString()}</span>
-      {role && <span className={`pill ${role}`}>{role === "runner" ? "Runner" : "Hunter"}</span>}
+      {crew !== null && <span className={`pill crew-${crew}`}>{CREWS[crew].name}</span>}
       <span className="muted grow">{status}</span>
       <span className="go">→</span>
     </button>

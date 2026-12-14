@@ -1,10 +1,13 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import './index.css'
-import App from './App.tsx'
+import { StrictMode, lazy, Suspense } from "react";
+import { createRoot } from "react-dom/client";
+import "./index.css";
 
-createRoot(document.getElementById('root')!).render(
+const App = lazy(() => import("./App.tsx"));
+const Sandbox = lazy(() => import("./Sandbox.tsx"));
+const sandbox = import.meta.env.DEV && location.hash === "#city";
+
+createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <Suspense fallback={null}>{sandbox ? <Sandbox /> : <App />}</Suspense>
   </StrictMode>,
-)
+);
