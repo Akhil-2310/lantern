@@ -1,11 +1,12 @@
 // Board rules mirrored from Lantern.sol (kept in sync with the contract constants).
 export const SIZE = 8;
 export const RUNNER_SPEED = 2;
+export const UNIT_SPEED = 1;
 export const SCAN_RANGE = 2;
 export const MAX_ROUNDS = 15;
-export const STAKE = 50;
-export const FLARE_COST = 20;
-export const SCAN_COST = 10;
+export const STAKE = 10; // cUSDC
+export const FLARE_COST = 2; // cUSDC
+export const SCAN_COST = 1; // cUSDC
 export const NO_SCAN = 255;
 export const HQ: Pos[] = [
   { x: 3, y: 4 },
@@ -16,18 +17,19 @@ export type Pos = { x: number; y: number };
 
 export const Phase = { None: 0, Open: 1, RunnerPlace: 2, HunterTurn: 3, RunnerTurn: 4, Finished: 5 } as const;
 export const EndReason = { None: 0, Escaped: 1, Caught: 2, OutOfTime: 3, Timeout: 4, Cancelled: 5 } as const;
+export const Status = { Running: 0, Escaped: 1, Caught: 2 } as const;
 
 export const DISTRICTS = [
-  { name: "Docks", color: "#3b82f6" },
-  { name: "Uptown", color: "#a855f7" },
-  { name: "Market", color: "#f59e0b" },
-  { name: "Old Town", color: "#10b981" },
+  { name: "Docks", color: "#1C9AA8" },
+  { name: "Uptown", color: "#7A5CFA" },
+  { name: "Market", color: "#F0A202" },
+  { name: "Old Town", color: "#E2583E" },
 ];
 
 export const END_TEXT: Record<number, string> = {
   [EndReason.Escaped]: "The Runner slipped out of the city with the loot.",
-  [EndReason.Caught]: "An agent cornered the Runner.",
-  [EndReason.OutOfTime]: "Dawn broke: the city locked down and the Runner ran out of time.",
+  [EndReason.Caught]: "A police unit boxed the Runner in. Busted.",
+  [EndReason.OutOfTime]: "The sun went down and the city locked down. The Runner ran out of time.",
   [EndReason.Timeout]: "A player ran out the clock.",
   [EndReason.Cancelled]: "The game was cancelled before anyone joined.",
 };
@@ -39,6 +41,17 @@ export const dist = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a
 export const districtOf = (p: Pos) => (p.x >= 4 ? 1 : 0) + (p.y >= 4 ? 2 : 0);
 export const same = (a?: Pos | null, b?: Pos | null) => !!a && !!b && a.x === b.x && a.y === b.y;
 export const cellName = (p: Pos) => `${"ABCDEFGH"[p.x]}${p.y + 1}`;
+export const key = (p: Pos) => `${p.x},${p.y}`;
+export const toPos = (k: string): Pos => {
+  const [x, y] = k.split(",").map(Number);
+  return { x, y };
+};
+export const streets = (): Pos[] => {
+  const out: Pos[] = [];
+  for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) if (isStreet({ x, y })) out.push({ x, y });
+  return out;
+};
+export const validStart = (p: Pos) => isStreet(p) && HQ.every((h) => dist(p, h) >= 3);
 
 export type GameState = {
   id: bigint;
@@ -48,9 +61,8 @@ export type GameState = {
   phase: number;
   round: number;
   deadline: number;
-  agents: [Pos, Pos];
-  runnerRevealPending: boolean;
-  hunterRevealPending: boolean;
+  units: [Pos, Pos];
+  revealPending: boolean;
   lastSighted: boolean;
   lastDistrict: number;
   lastSightingRound: number;
@@ -68,12 +80,11 @@ export function parseGame(id: bigint, v: any): GameState {
     phase: Number(v.phase),
     round: Number(v.round),
     deadline: Number(v.deadline),
-    agents: [
+    units: [
       { x: Number(v.ax[0]), y: Number(v.ay[0]) },
       { x: Number(v.ax[1]), y: Number(v.ay[1]) },
     ],
-    runnerRevealPending: v.runnerRevealPending,
-    hunterRevealPending: v.hunterRevealPending,
+    revealPending: v.revealPending,
     lastSighted: v.lastSighted,
     lastDistrict: Number(v.lastDistrict),
     lastSightingRound: Number(v.lastSightingRound),
@@ -82,51 +93,34 @@ export function parseGame(id: bigint, v: any): GameState {
   };
 }
 
+/** The verified public outcome of one round. */
+export type RoundOutcome = { round: number; sighted: boolean; district: number; status: number; units: [Pos, Pos] };
+
+export type Clue = { round: number; kind: "scanYes" | "scanNo"; at: Pos };
+
 /**
- * Hunter's deduction aid: cells where the Runner could be, given every public clue so far.
- * Starts from all streets far enough from HQ, grows by the Runner's speed each round, is cut down
- * by negative scans, and is narrowed to the district of a sighting (flares make that a bluff risk,
- * so sightings only narrow the set when the Hunter chooses to trust them).
+ * Hunter's deduction aid: the cells where the Runner could be, given every public clue.
+ * Starts from every valid start cell, then for each resolved round: the Runner moved up to 2
+ * cells, is not on a unit's cell (no capture was reported), matches the scan answer and, if the
+ * Hunter trusts sightings, is in the sighted district (a flare can make that a lie).
  */
-export function possibleCells(
-  rounds: number,
-  clues: { round: number; kind: "sighting" | "scanNo" | "scanYes"; district?: number; at?: Pos }[],
-  agentsByRound: Record<number, [Pos, Pos]>,
-  trustSightings: boolean,
-): Set<string> {
-  const key = (p: Pos) => `${p.x},${p.y}`;
-  let set = new Set<string>();
-  for (let x = 0; x < SIZE; x++)
-    for (let y = 0; y < SIZE; y++) {
-      const p = { x, y };
-      if (isStreet(p) && HQ.every((h) => dist(p, h) >= 3)) set.add(key(p));
-    }
-  for (let r = 1; r <= rounds; r++) {
-    // Runner moved during round r (from round 1 on).
+export function possibleCells(outcomes: RoundOutcome[], clues: Clue[], trustSightings: boolean): Set<string> {
+  let set = new Set(streets().filter(validStart).map(key));
+  for (const o of [...outcomes].sort((a, b) => a.round - b.round)) {
     const grown = new Set<string>();
     for (const k of set) {
-      const [x, y] = k.split(",").map(Number);
+      const c = toPos(k);
       for (let dx = -RUNNER_SPEED; dx <= RUNNER_SPEED; dx++)
         for (let dy = -RUNNER_SPEED; dy <= RUNNER_SPEED; dy++) {
-          const p = { x: x + dx, y: y + dy };
+          const p = { x: c.x + dx, y: c.y + dy };
           if (isStreet(p)) grown.add(key(p));
         }
     }
-    set = r === 1 ? set : grown;
-    const agents = agentsByRound[r];
-    for (const c of clues.filter((c) => c.round === r)) {
-      if (c.kind === "sighting" && trustSightings && c.district !== undefined) {
-        set = new Set([...set].filter((k) => districtOf(toPos(k)) === c.district));
-      }
-      if (c.kind === "scanNo" && c.at) set = new Set([...set].filter((k) => dist(toPos(k), c.at!) > SCAN_RANGE));
-      if (c.kind === "scanYes" && c.at) set = new Set([...set].filter((k) => dist(toPos(k), c.at!) <= SCAN_RANGE));
+    set = new Set([...grown].filter((k) => !o.units.some((u) => key(u) === k)));
+    if (o.sighted && trustSightings) set = new Set([...set].filter((k) => districtOf(toPos(k)) === o.district));
+    for (const c of clues.filter((c) => c.round === o.round)) {
+      set = new Set([...set].filter((k) => (dist(toPos(k), c.at) <= SCAN_RANGE) === (c.kind === "scanYes")));
     }
-    if (agents) set = new Set([...set].filter((k) => !agents.some((a) => key(a) === k)));
   }
   return set;
 }
-
-export const toPos = (k: string): Pos => {
-  const [x, y] = k.split(",").map(Number);
-  return { x, y };
-};
