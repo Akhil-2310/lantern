@@ -109,6 +109,7 @@ function revertData(e: unknown): string | null {
 export function errorText(e: unknown): string {
   const err = e as { shortMessage?: string; reason?: string; message?: string; info?: { error?: { message?: string } } };
   const raw = err?.reason || err?.shortMessage || err?.info?.error?.message || err?.message || String(e);
+  if (raw === WALLET_RPC_DOWN) return raw;
   if (/user rejected|denied/i.test(raw)) return "You cancelled the request in your wallet.";
   if (isRateLimit(e))
     return "Your wallet's Sepolia RPC is rate-limiting requests (HTTP 429), so the transaction wasn't sent. Wait a few seconds and try again, or switch your wallet to another Sepolia RPC such as https://ethereum-sepolia-rpc.publicnode.com.";
@@ -176,11 +177,22 @@ const isRateLimit = (e: unknown) => /\b429\b|rate.?limit|too many requests/i.tes
  */
 async function withRetry<T>(f: () => Promise<T>, tries = 3): Promise<T> {
   for (let i = 0; ; i++) {
+    const started = Date.now();
     try {
       return await f();
     } catch (e) {
-      if (i + 1 >= tries || !isRateLimit(e)) throw e;
+      // Some wallets (Rabby, for one) report their own RPC failing, e.g. HTTP 429 on eth_gasPrice,
+      // as "user rejected". A rejection faster than anyone could click is that, not the player.
+      const instantReject = isRejection(e) && Date.now() - started < 1500;
+      if (!isRateLimit(e) && !instantReject) throw e;
+      if (i + 1 >= tries) throw instantReject ? new Error(WALLET_RPC_DOWN) : e;
       await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
     }
   }
 }
+
+const isRejection = (e: unknown) => (e as { code?: unknown })?.code === "ACTION_REJECTED" || /\b4001\b|user rejected/i.test(String((e as Error)?.message ?? e));
+
+const WALLET_RPC_DOWN =
+  "Your wallet refused the request before showing it, which usually means its own Sepolia RPC is rate-limited (HTTP 429). " +
+  "In your wallet's network settings, set Sepolia's RPC to https://ethereum-sepolia-rpc.publicnode.com, then try again.";
