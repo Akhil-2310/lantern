@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { DECOYS, MAX_ROUNDS, STAKE, TURN_SECONDS } from "../lib/game";
 
 const RULES: { icon: string; title: string; text: string }[] = [
@@ -39,6 +40,12 @@ const RULES: { icon: string; title: string; text: string }[] = [
 ];
 
 export function HowToPlay({ onClose }: { onClose: () => void }) {
+  // Esc closes the dialog.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
     <div className="modal" role="dialog" aria-modal="true" aria-label="How to play" onClick={onClose}>
       <div className="modal-body" onClick={(e) => e.stopPropagation()}>

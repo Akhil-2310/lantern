@@ -8,6 +8,7 @@ Every position, move, the treasure's spot, every dice roll and every stake is en
 game on ciphertexts; each player can decrypt only their own report. This game cannot exist on a
 transparent chain: with public state there is no fog, no bluff and no hidden treasure.
 
+- **Play it:** [lantern-chi-gray.vercel.app](https://lantern-chi-gray.vercel.app/)
 - **Network:** Sepolia
 - **Game contract:** [`0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E`](https://sepolia.etherscan.io/address/0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E)
 - **cUSDC faucet:** [`0x72366B5A30Ef2053C03892f396942Ea7610EbB27`](https://sepolia.etherscan.io/address/0x72366B5A30Ef2053C03892f396942Ea7610EbB27)
