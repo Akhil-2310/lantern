@@ -15,7 +15,7 @@ export function Landing({ onPlay, onPractice, onRules }: Props) {
           <CityMap view={attract} />
         </div>
         <div className="land-hero-card">
-          <div className="kicker">An encrypted treasure hunt · Zama FHE · Sepolia</div>
+          <div className="kicker">An encrypted treasure hunt</div>
           <h1>
             Find the treasure.
             <br />
