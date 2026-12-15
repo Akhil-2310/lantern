@@ -21,7 +21,7 @@ const HOME: [Pos, Pos] = [
   { x: 0, y: 6 },
   { x: 6, y: 0 },
 ];
-const SPOTS: Pos[] = [2, 3, 4].map((x) => ({ x, y: 3 }));
+const SPOTS: Pos[] = [3, 2, 3, 4, 3].map((x, i) => ({ x, y: [2, 3, 3, 3, 4][i] }));
 const dist = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 const isStreet = (p: Pos) =>
   p.x >= 0 && p.y >= 0 && p.x < 7 && p.y < 7 && (!(p.x % 2 === 1 && p.y % 2 === 1) || (p.x === 3 && p.y === 3));

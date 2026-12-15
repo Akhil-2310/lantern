@@ -280,7 +280,7 @@ export function Playfield({ model, fx, onSeal, side, banner }: Props) {
               <small>You are</small>
               <b style={{ color: CREWS[m.me].color }}>{CREWS[m.me].name}</b>
               <span>
-                Your camp is in {m.me === 0 ? "Mossy Hollow" : "Pinewood"}. The treasure is buried on row 4 (C4, the shrine D4, or E4): your report tells you how far it is. Dig it up and bring it home.
+                Your camp is in {m.me === 0 ? "Mossy Hollow" : "Pinewood"}. The treasure is buried on the shrine or right next to it (D3, C4, D4, E4, D5): your report tells you how far it is. Dig it up and bring it home.
               </span>
             </div>
           </div>

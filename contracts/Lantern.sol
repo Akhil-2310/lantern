@@ -29,7 +29,7 @@ contract Lantern is ZamaEthereumConfig {
     // ---------------------------------------------------------------- constants
 
     uint8 public constant SIZE = 7;
-    uint8 public constant SPOTS = 3;
+    uint8 public constant SPOTS = 5;
     uint8 public constant MAX_ROUNDS = 10;
     uint8 public constant SPEED = 2;
     uint8 public constant CARRY_SPEED = 1;
@@ -184,7 +184,7 @@ contract Lantern is ZamaEthereumConfig {
         c[1].player = msg.sender;
         c[1].staked = _collect(g, msg.sender);
 
-        // 16 random bits reduced mod 3: every spot within 1/65536 of exactly 1 in 3.
+        // 16 random bits reduced mod 5: every spot within 1/65536 of exactly 1 in 5.
         euint8 spot = FHE.asEuint8(FHE.rem(FHE.randEuint16(), SPOTS));
         euint8 tx_ = FHE.asEuint8(0);
         euint8 ty_ = FHE.asEuint8(0);
@@ -431,9 +431,12 @@ contract Lantern is ZamaEthereumConfig {
         return crew == 0 ? (0, 6) : (6, 0);
     }
 
-    /// @notice The 3 cells where the treasure can be buried, on row 4: C4, the shrine D4, and E4.
+    /// @notice The 5 cells where the treasure can be buried, a plus around the shrine:
+    ///         D3, C4, the shrine D4, E4, D5. Each camp is 3 steps from three of them and 4 from two.
     function treasureSpot(uint8 i) public pure returns (uint8 x, uint8 y) {
-        return (2 + i, 3);
+        uint8[5] memory xs = [3, 2, 3, 4, 3];
+        uint8[5] memory ys = [2, 3, 3, 3, 4];
+        return (xs[i], ys[i]);
     }
 
     // ================================================================ internals: a round

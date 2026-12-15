@@ -28,8 +28,8 @@ const HOME: [Pos, Pos] = [
   { x: 0, y: 6 },
   { x: 6, y: 0 },
 ];
-/** The 3 cells on row 4 where the treasure can be buried: C4, the shrine D4, E4 (Lantern.treasureSpot). */
-const SPOTS: Pos[] = [2, 3, 4].map((x) => ({ x, y: 3 }));
+/** The 5 plus-shaped cells around the shrine where the treasure can be buried (Lantern.treasureSpot). */
+const SPOTS: Pos[] = [3, 2, 3, 4, 3].map((x, i) => ({ x, y: [2, 3, 3, 3, 4][i] }));
 const key = (p: Pos) => `${p.x},${p.y}`;
 const isStreet = (p: Pos) =>
   p.x >= 0 && p.y >= 0 && p.x < 7 && p.y < 7 && (!(p.x % 2 === 1 && p.y % 2 === 1) || (p.x === 3 && p.y === 3));

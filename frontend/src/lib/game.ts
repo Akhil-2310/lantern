@@ -30,8 +30,8 @@ export const HOME: [Pos, Pos] = [
   { x: 0, y: 6 },
   { x: 6, y: 0 },
 ];
-/** The 3 cells on row 4 where the treasure can be buried: C4, the shrine D4, E4 (Lantern.treasureSpot). */
-export const SPOTS: Pos[] = [2, 3, 4].map((x) => ({ x, y: 3 }));
+/** The 5 cells where the treasure can be buried, a plus around the shrine: D3, C4, D4, E4, D5 (Lantern.treasureSpot). */
+export const SPOTS: Pos[] = [3, 2, 3, 4, 3].map((x, i) => ({ x, y: [2, 3, 3, 3, 4][i] }));
 /** The old shrine in the middle of the forest. */
 export const SHRINE: Pos = { x: 3, y: 3 };
 export const TURN_SECONDS = 90;
@@ -83,7 +83,7 @@ export function reachable(from: Pos, speed: number): Pos[] {
 export type SpotState = "possible" | "ruled" | "dug" | "found";
 
 /**
- * Map markers for the 3 spots from a crew's own reports: still possible, ruled out by a distance
+ * Map markers for the 5 spots from a crew's own reports: still possible, ruled out by a distance
  * reading, dug and found empty, or where you dug up the treasure. With `treasure` (the replay), shows
  * the real spot.
  */

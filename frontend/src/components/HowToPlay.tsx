@@ -4,7 +4,7 @@ const RULES: { icon: string; title: string; text: string }[] = [
   {
     icon: "🦊",
     title: "Two crews, one buried treasure",
-    text: `Red Fox camps in Mossy Hollow (bottom left), Blue Jay in Pinewood (top right). Onchain randomness buries one treasure on row 4: C4, the old shrine at D4, or E4. Nobody knows where. Each crew stakes ${STAKE} cUSDC and the winner takes the pot.`,
+    text: `Red Fox camps in Mossy Hollow (bottom left), Blue Jay in Pinewood (top right). Onchain randomness buries one treasure on the old shrine at D4 or one of the four cells next to it: D3, C4, E4, D5. Nobody knows where. Each crew stakes ${STAKE} cUSDC and the winner takes the pot.`,
   },
   {
     icon: "🔒",
