@@ -12,7 +12,8 @@ import {IERC7984} from "@openzeppelin/confidential-contracts/interfaces/IERC7984
 /// orders, the treasure's spot, who carries it, scans, decoys and tackle dice are all encrypted onchain
 /// with Zama FHE. Each player can decrypt only their own report.
 ///
-/// Board: x and y in [0, 7). Cells where both x and y are odd are thickets (impassable).
+/// Board: x and y in [0, 7). Cells where both x and y are odd are thickets (impassable), except the
+/// shrine at (3, 3) in the middle, which is open ground.
 /// Distances are Chebyshev (a move of 1 reaches the 8 surrounding cells).
 /// Districts: 0 = Lakeside (NW), 1 = Pinewood (NE), 2 = Mossy Hollow (SW), 3 = Ridge (SE).
 /// Crew 0 camps at (0, 6) in Mossy Hollow; crew 1 at (6, 0) in Pinewood.
@@ -28,7 +29,7 @@ contract Lantern is ZamaEthereumConfig {
     // ---------------------------------------------------------------- constants
 
     uint8 public constant SIZE = 7;
-    uint8 public constant SPOTS = 8;
+    uint8 public constant SPOTS = 3;
     uint8 public constant MAX_ROUNDS = 10;
     uint8 public constant SPEED = 2;
     uint8 public constant CARRY_SPEED = 1;
@@ -183,7 +184,8 @@ contract Lantern is ZamaEthereumConfig {
         c[1].player = msg.sender;
         c[1].staked = _collect(g, msg.sender);
 
-        euint8 spot = FHE.randEuint8(SPOTS);
+        // 16 random bits reduced mod 3: every spot within 1/65536 of exactly 1 in 3.
+        euint8 spot = FHE.asEuint8(FHE.rem(FHE.randEuint16(), SPOTS));
         euint8 tx_ = FHE.asEuint8(0);
         euint8 ty_ = FHE.asEuint8(0);
         for (uint8 i = 0; i < SPOTS; i++) {
@@ -429,11 +431,9 @@ contract Lantern is ZamaEthereumConfig {
         return crew == 0 ? (0, 6) : (6, 0);
     }
 
-    /// @notice The 8 cells where the treasure can be buried: the ring around the shrine at (3, 3).
+    /// @notice The 3 cells where the treasure can be buried, on row 4: C4, the shrine D4, and E4.
     function treasureSpot(uint8 i) public pure returns (uint8 x, uint8 y) {
-        uint8[8] memory xs = [2, 3, 4, 2, 4, 2, 3, 4];
-        uint8[8] memory ys = [2, 2, 2, 3, 3, 4, 4, 4];
-        return (xs[i], ys[i]);
+        return (2 + i, 3);
     }
 
     // ================================================================ internals: a round
@@ -713,11 +713,12 @@ contract Lantern is ZamaEthereumConfig {
         return FHE.or(FHE.shr(x, 2), FHE.shl(FHE.shr(y, 2), 1));
     }
 
-    /// @dev In bounds and not a building.
+    /// @dev In bounds and not a thicket (the shrine at (3, 3) is walkable).
     function _isStreet(euint8 x, euint8 y) internal returns (ebool) {
         ebool inBounds = FHE.lt(FHE.max(x, y), SIZE);
-        ebool building = FHE.eq(FHE.and(FHE.and(x, y), FHE.asEuint8(1)), FHE.asEuint8(1));
-        return FHE.and(inBounds, FHE.not(building));
+        ebool thicket = FHE.eq(FHE.and(FHE.and(x, y), FHE.asEuint8(1)), FHE.asEuint8(1));
+        ebool shrine = FHE.and(FHE.eq(x, 3), FHE.eq(y, 3));
+        return FHE.and(inBounds, FHE.or(FHE.not(thicket), shrine));
     }
 
     function _dist(euint8 x1, euint8 y1, euint8 x2, euint8 y2) internal returns (euint8) {

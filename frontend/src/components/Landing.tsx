@@ -23,7 +23,7 @@ export function Landing({ onPlay, onPractice, onRules }: Props) {
           </h1>
           <p className="lead">
             Two crews, <b className="t-red">Red Fox</b> and <b className="t-blue">Blue Jay</b>, sneak through a forest at night. One treasure is
-            buried somewhere around the old shrine. Your lantern tells you how close you are, and nobody else knows.
+            buried on row 4, by the old shrine. Your lantern tells you how close you are, and nobody else knows.
           </p>
           <div className="hero-cta">
             <button className="btn primary big" onClick={onPlay}>

@@ -28,10 +28,11 @@ const HOME: [Pos, Pos] = [
   { x: 0, y: 6 },
   { x: 6, y: 0 },
 ];
-/** The 8 cells around the shrine where the treasure can be buried (Lantern.treasureSpot). */
-const SPOTS: Pos[] = [2, 3, 4, 2, 4, 2, 3, 4].map((x, i) => ({ x, y: [2, 2, 2, 3, 3, 4, 4, 4][i] }));
+/** The 3 cells on row 4 where the treasure can be buried: C4, the shrine D4, E4 (Lantern.treasureSpot). */
+const SPOTS: Pos[] = [2, 3, 4].map((x) => ({ x, y: 3 }));
 const key = (p: Pos) => `${p.x},${p.y}`;
-const isStreet = (p: Pos) => p.x >= 0 && p.y >= 0 && p.x < 7 && p.y < 7 && !(p.x % 2 === 1 && p.y % 2 === 1);
+const isStreet = (p: Pos) =>
+  p.x >= 0 && p.y >= 0 && p.x < 7 && p.y < 7 && (!(p.x % 2 === 1 && p.y % 2 === 1) || (p.x === 3 && p.y === 3));
 const dist = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 const district = (p: Pos) => (p.x >> 2) | ((p.y >> 2) << 1);
 
@@ -334,6 +335,15 @@ describe("Lantern", function () {
       await round(id, a, { x: 6, y: 2 });
       expect((await report(id, 0)).near).to.eq(dist(a, t));
       expect((await report(id, 1)).near).to.eq(dist({ x: 6, y: 2 }, t));
+    });
+
+    it("the shrine at D4 is open ground, but thickets still block", async function () {
+      const id = await startGame();
+      await round(id, { x: 2, y: 4 }, HOME[1]);
+      await round(id, { x: 3, y: 3 }, HOME[1]);
+      expect((await report(id, 0)).pos).to.deep.eq({ x: 3, y: 3 });
+      await round(id, { x: 3, y: 5 }, HOME[1]); // D6 is a thicket: the move becomes a hold
+      expect((await report(id, 0)).pos).to.deep.eq({ x: 3, y: 3 });
     });
 
     it("standing on the spot digs it up; the rival later finds only an empty hole", async function () {

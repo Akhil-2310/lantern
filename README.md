@@ -1,7 +1,7 @@
 # Lantern
 
 **An encrypted treasure hunt on the Zama Protocol.** Two crews sneak through a forest at night. Onchain
-randomness buries one treasure somewhere around the old shrine. Each round your private report tells you
+randomness buries one treasure on row 4, by the old shrine. Each round your private report tells you
 how far away it is, and nobody else knows. Dig it up, carry it back to camp, and don't get tackled on the way.
 
 Every position, move, the treasure's spot, every dice roll and every stake is encrypted onchain with Zama FHE. The contract plays the
@@ -19,7 +19,7 @@ transparent chain: with public state there is no fog, no bluff and no hidden tre
 |---|---|
 | **Forest** | 7×7 grid of trails and thickets, four districts: Lakeside, Pinewood, Mossy Hollow, Ridge. |
 | **Crews** | Red Fox camps in Mossy Hollow (A7), Blue Jay in Pinewood (G1). |
-| **Treasure** | Buried on one of the 8 trail cells around the shrine, picked by onchain FHE randomness. |
+| **Treasure** | Buried on row 4: C4, the shrine at D4, or E4, picked by onchain FHE randomness. The shrine is open ground; thickets are not. |
 | **Lantern** | Every round your private report gives your distance to the treasure. The map shows the ring it could be on and fades spots your readings rule out. Stand on the spot to dig it up. |
 | **Rounds** | 90 seconds. Both crews seal a move (up to 2 cells) and one action at the same time. When both have sealed, the round resolves. |
 | **Sight** | You see your rival only within 2 cells. |
@@ -58,7 +58,7 @@ contract checks (`FHE.checkSignatures`).
 
 ## Fairness and verifiability
 
-- The treasure's spot uses `FHE.randEuint8(8)` at join time, mapped onto the 8 cells around the shrine; tackle dice use `FHE.randEuint8()` reduced to 1–6. Nobody, including the deployer, can see or bias them.
+- The treasure's spot uses `FHE.randEuint16()` reduced mod 3 at join time (each spot within 1/65536 of exactly 1 in 3); tackle dice use `FHE.randEuint8()` reduced to 1–6. Nobody, including the deployer, can see or bias them.
 - Orders cannot be illegal: an out-of-range or blocked move becomes "hold" in FHE (`FHE.select`), so an invalid order leaks nothing via a revert.
 - When the game ends the contract marks every hidden value publicly decryptable. **Lift the fog** decrypts both routes, every roll, every treasure holder and the treasure's spot, and `verifyReplay` checks the KMS signatures onchain. Anyone can replay the game and confirm it was played by the rules.
 

@@ -30,8 +30,8 @@ export const HOME: [Pos, Pos] = [
   { x: 0, y: 6 },
   { x: 6, y: 0 },
 ];
-/** The 8 cells around the shrine where the treasure can be buried (Lantern.treasureSpot). */
-export const SPOTS: Pos[] = [2, 3, 4, 2, 4, 2, 3, 4].map((x, i) => ({ x, y: [2, 2, 2, 3, 3, 4, 4, 4][i] }));
+/** The 3 cells on row 4 where the treasure can be buried: C4, the shrine D4, E4 (Lantern.treasureSpot). */
+export const SPOTS: Pos[] = [2, 3, 4].map((x) => ({ x, y: 3 }));
 /** The old shrine in the middle of the forest. */
 export const SHRINE: Pos = { x: 3, y: 3 };
 export const TURN_SECONDS = 90;
@@ -55,7 +55,8 @@ export const toPos = (k: string): Pos => {
 };
 export const same = (a?: Pos | null, b?: Pos | null) => !!a && !!b && a.x === b.x && a.y === b.y;
 export const inBounds = (p: Pos) => p.x >= 0 && p.y >= 0 && p.x < SIZE && p.y < SIZE;
-export const isBuilding = (p: Pos) => p.x % 2 === 1 && p.y % 2 === 1;
+/** Thickets: both coordinates odd, except the shrine in the middle, which is open ground. */
+export const isBuilding = (p: Pos) => p.x % 2 === 1 && p.y % 2 === 1 && !(p.x === 3 && p.y === 3);
 export const isStreet = (p: Pos) => inBounds(p) && !isBuilding(p);
 export const dist = (a: Pos, b: Pos) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 export const districtOf = (p: Pos) => (p.x >> 2) | ((p.y >> 2) << 1);
@@ -82,7 +83,7 @@ export function reachable(from: Pos, speed: number): Pos[] {
 export type SpotState = "possible" | "ruled" | "dug" | "found";
 
 /**
- * Map markers for the 8 spots from a crew's own reports: still possible, ruled out by a distance
+ * Map markers for the 3 spots from a crew's own reports: still possible, ruled out by a distance
  * reading, dug and found empty, or where you dug up the treasure. With `treasure` (the replay), shows
  * the real spot.
  */

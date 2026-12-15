@@ -714,7 +714,7 @@ export class City3D {
     // Camps.
     for (const crew of [0, 1] as Crew[]) this.buildCamp(crew);
 
-    // Possible treasure spots around the shrine.
+    // Possible treasure spots: C4, the shrine D4, E4.
     SPOTS.forEach((p) => this.buildSpot(p));
 
     // Hanging lanterns at every trail crossing.
@@ -989,55 +989,61 @@ export class City3D {
     const g = new THREE.Group();
     g.position.copy(c0);
     const stone = mat(C.stone, { flatShading: true });
-    const base = box(B - 1.2, 0.8, B - 1.2, mat(0xa8a293), false);
-    base.position.y = 0.4;
-    const step = box(B - 3.5, 0.6, B - 3.5, stone, false);
-    step.position.y = 1.1;
-    g.add(base, step);
+    // An open stone plaza you can walk onto, with ruined pillars at the corners.
+    const base = box(B - 0.8, 0.3, B - 0.8, mat(0xb4ae9f), false);
+    base.position.y = 0.15;
+    g.add(base);
+    for (let i = -2; i <= 2; i++) {
+      const slab = box(B - 3, 0.04, 0.12, mat(0x9a9485), false);
+      slab.position.set(0, 0.32, i * 2.4);
+      g.add(slab);
+    }
     for (const [px, pz, h] of [
-      [-3.6, -3.6, 5.2],
-      [3.6, -3.6, 4.2],
-      [-3.6, 3.6, 2.2],
-      [3.6, 3.6, 5.2],
+      [-5, -5, 5.2],
+      [5, -5, 4.2],
+      [-5, 5, 2.2],
+      [5, 5, 5.2],
     ]) {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.85, h, 8), stone);
-      col.position.set(px, 1.4 + h / 2, pz);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.7, h, 8), stone);
+      col.position.set(px, 0.3 + h / 2, pz);
       col.castShadow = true;
       g.add(col);
       if (h > 3) {
-        const top = box(2, 0.45, 2, stone);
-        top.position.set(px, 1.4 + h + 0.22, pz);
+        const top = box(1.6, 0.4, 1.6, stone);
+        top.position.set(px, 0.3 + h + 0.2, pz);
         g.add(top);
       }
     }
-    const lintel = box(9.2, 0.7, 1.6, stone);
-    lintel.position.set(0, 7.0, 3.6);
+    const lintel = box(11, 0.6, 1.3, stone);
+    lintel.position.set(0, 5.8, -5);
     g.add(lintel);
-    // Ivy on the stones.
+    // Ivy creeping over the edges.
     for (let i = 0; i < 14; i++) {
       const ivy = new THREE.Mesh(new THREE.IcosahedronGeometry(0.5, 0), mat(0x3f8f45, { flatShading: true }));
-      ivy.position.set(rand(-4.5, 4.5), rand(0.9, 2.2), rand(-4.5, 4.5));
+      const edge = i % 4;
+      const t = rand(-5.5, 5.5);
+      ivy.position.set(edge < 2 ? (edge ? 5.6 : -5.6) : t, rand(0.3, 0.8), edge < 2 ? t : edge === 2 ? 5.6 : -5.6);
       g.add(ivy);
     }
-    // Pedestal and the great lantern.
-    const ped = box(1.8, 1.8, 1.8, stone);
-    ped.position.y = 2.3;
+    // Pedestal and the great lantern, at the back of the plaza (the middle stays open for digging).
+    const ped = box(1.4, 1.4, 1.4, stone);
+    ped.position.set(0, 1, -5);
     const glowM = mat(0xfff1c1, { emissive: 0xffb347, emissiveIntensity: 1.4 });
     this.lampMats.push(glowM);
-    const lantern = box(1.3, 1.7, 1.3, glowM);
-    lantern.position.y = 4.1;
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.25, 0.9, 4), mat(0x3a2a1a));
-    roof.position.y = 5.4;
+    const lantern = box(1.1, 1.4, 1.1, glowM);
+    lantern.position.set(0, 2.4, -5);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.05, 0.8, 4), mat(0x3a2a1a));
+    roof.position.set(0, 3.5, -5);
     roof.rotation.y = Math.PI / 4;
     g.add(ped, lantern, roof);
     const light = new THREE.PointLight(0xffb347, 6, 26, 1.4);
-    light.position.y = 4.2;
+    light.position.set(0, 3, -3);
     g.add(light);
     this.lampLights.push(light);
     this.scene.add(g);
     const sign = textSprite("SHRINE", { color: "#5b3b00", bg: "#fff3cf", size: 40, border: "#1c1d26" });
     sign.scale.multiplyScalar(0.6);
-    sign.position.set(c0.x, 9.6, c0.z);
+    sign.position.set(c0.x, 8, c0.z - 5);
     this.scene.add(sign);
   }
 
