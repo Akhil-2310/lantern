@@ -9,7 +9,7 @@ game on ciphertexts; each player can decrypt only their own report. This game ca
 transparent chain: with public state there is no fog, no bluff and no hidden treasure.
 
 - **Network:** Sepolia
-- **Game contract:** [`0xFeDBEc9dCeD0cE5351445BC13e44b126Bd380e0E`](https://sepolia.etherscan.io/address/0xFeDBEc9dCeD0cE5351445BC13e44b126Bd380e0E)
+- **Game contract:** [`0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E`](https://sepolia.etherscan.io/address/0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E)
 - **cUSDC faucet:** [`0x72366B5A30Ef2053C03892f396942Ea7610EbB27`](https://sepolia.etherscan.io/address/0x72366B5A30Ef2053C03892f396942Ea7610EbB27)
 - **Stakes:** Zama's confidential test USDC (ERC-7984), [`0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639`](https://sepolia.etherscan.io/address/0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639), from [Zama's Sepolia address list](https://github.com/zama-ai/protocol-apps/blob/main/docs/addresses/testnet/sepolia.md)
 

@@ -1,7 +1,7 @@
 {
-  "deployBlock": 12337918,
+  "deployBlock": 12341884,
   "lantern": {
-    "address": "0xFeDBEc9dCeD0cE5351445BC13e44b126Bd380e0E",
+    "address": "0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E",
     "abi": [
       {
         "inputs": [
