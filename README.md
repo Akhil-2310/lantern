@@ -113,3 +113,7 @@ public decryption with proofs, stakes in a local ERC7984ERC20Wrapper, the buried
 readings, digging, tackles, decoys, beacons,
 timeouts and forfeits, privacy (a rival cannot decrypt your report), replay verification, and HCU
 budgets for every transaction type.
+
+## Disclaimer
+
+This project is not audited, endorsed or operated by Zama. Use at your own risk.
