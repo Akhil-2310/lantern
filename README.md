@@ -106,6 +106,15 @@ A full onchain round takes about 25–30 seconds on Sepolia (encrypt, seal, reso
 private report). A seal that resolves the round uses about 12M gas, so the app always sends seals
 with a 16M gas limit; keep about 0.05 Sepolia ETH in the wallet.
 
+## Deploying the frontend (Vercel)
+
+Import the repo in Vercel and set **Root Directory** to `frontend`; [`frontend/vercel.json`](frontend/vercel.json)
+sets the build and the two headers the Zama SDK needs (`Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Embedder-Policy: require-corp`). Contract addresses ship in
+`frontend/src/contracts/deployment.json`. Optional environment variables: `VITE_SEPOLIA_RPC`,
+`VITE_LOGS_RPC`, `VITE_WALLETCONNECT_PROJECT_ID` (see above). Routes use the URL hash, so no rewrites
+are needed.
+
 ## Tests
 
 `npm test` runs 24 tests against the FHEVM mock: full games with client-side encryption, user and
