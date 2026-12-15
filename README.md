@@ -8,11 +8,17 @@ Every position, move, the treasure's spot, every dice roll and every stake is en
 game on ciphertexts; each player can decrypt only their own report. This game cannot exist on a
 transparent chain: with public state there is no fog, no bluff and no hidden treasure.
 
-- **Play it:** [lantern-chi-gray.vercel.app](https://lantern-chi-gray.vercel.app/)
+- **Live demo:** [lantern-chi-gray.vercel.app](https://lantern-chi-gray.vercel.app/)
+- **Demo video:** [youtu.be/zAig58fF1GU](https://youtu.be/zAig58fF1GU)
 - **Network:** Sepolia
-- **Game contract:** [`0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E`](https://sepolia.etherscan.io/address/0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E)
-- **cUSDC faucet:** [`0x72366B5A30Ef2053C03892f396942Ea7610EbB27`](https://sepolia.etherscan.io/address/0x72366B5A30Ef2053C03892f396942Ea7610EbB27)
-- **Stakes:** Zama's confidential test USDC (ERC-7984), [`0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639`](https://sepolia.etherscan.io/address/0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639), from [Zama's Sepolia address list](https://github.com/zama-ai/protocol-apps/blob/main/docs/addresses/testnet/sepolia.md)
+
+### Contract addresses (Sepolia)
+
+| Contract | Address | What it does |
+|---|---|---|
+| Lantern (game) | [`0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E`](https://sepolia.etherscan.io/address/0x51ee23bD1c7a46cD7A3A93B7C1E9f90B437d396E) | Games, encrypted state, rounds, payouts and the verified replay |
+| LanternFaucet | [`0x72366B5A30Ef2053C03892f396942Ea7610EbB27`](https://sepolia.etherscan.io/address/0x72366B5A30Ef2053C03892f396942Ea7610EbB27) | Mints test USDC, wraps it into cUSDC and sends it to you (once every 12 hours) |
+| cUSDC (ERC-7984) | [`0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639`](https://sepolia.etherscan.io/address/0x7c5BF43B851c1dff1a4feE8dB225b87f2C223639) | Zama's confidential test USDC, used for the 1 cUSDC stakes ([Zama's Sepolia address list](https://github.com/zama-ai/protocol-apps/blob/main/docs/addresses/testnet/sepolia.md)) |
 
 ## How to play
 
@@ -28,12 +34,18 @@ transparent chain: with public state there is no fog, no bluff and no hidden tre
 | **Beacon** | Every second round the treasure's district is made public (or "still buried"). |
 | **End** | Bringing it home wins the 2 cUSDC pot. After 10 rounds with no winner it's a draw and stakes are refunded. A crew that misses the 90-second clock holds still and takes a strike; two strikes forfeit. |
 
-**Actions** (one per round, encrypted like the move, so your rival never knows which you played):
+### Actions
 
-- **Sneak:** just move.
-- **Scan:** privately learn exactly how many steps away your rival is.
-- **Tackle:** if your rival ends within 1 cell, both roll a d6 with onchain randomness. A strictly higher tackler roll wins: steal the treasure, or send a non-carrier back to their camp.
-- **Decoy** (2 per game): leave a fake trace on your cell; for 3 rounds scans measure the distance to it and the beacon points to its district.
+One action per round, encrypted like the move, so your rival never knows which one you played.
+
+| Key | Action | What it does | Who learns the result |
+|---|---|---|---|
+| 1 | **Sneak** | Just move, up to 2 cells (1 while carrying the treasure). | — |
+| 2 | **Scan** | Learn exactly how many steps away your rival is. | Only you |
+| 3 | **Tackle** | If your rival ends within 1 cell, both roll an encrypted d6. A strictly higher tackler roll wins: steal the treasure, or send a non-carrier back to their camp. | Both crews see what it did; the rolls themselves are revealed after the game |
+| 4 | **Decoy** | Leave a fake trace on your cell. For 3 rounds, scans measure the distance to it and the beacon points to its district. 2 per game. | Nobody can tell it from the real thing |
+
+Digging needs no action: end your move on the treasure's cell and you dig it up.
 
 **Keyboard:** WASD or arrow keys steer your move (Q E Z C for diagonals), 1–4 pick the action, Enter seals, Space stays put, Esc clears the plan.
 
